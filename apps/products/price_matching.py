@@ -21,6 +21,16 @@ RETAILERS = {
     '1mg.com': 'Tata 1mg', 'netmeds.com': 'Netmeds', 'pharmeasy.in': 'PharmEasy',
     'apollopharmacy.in': 'Apollo Pharmacy', 'firstcry.com': 'FirstCry',
     'healthandglow.com': 'Health & Glow', 'cetaphil.in': 'Cetaphil India',
+    'beminimalist.co': 'Minimalist', 'foxtale.in': 'Foxtale',
+    'reequil.com': "Re'equil", 'thedermaco.com': 'The Derma Co',
+    'dotandkey.com': 'Dot & Key', 'plumgoodness.com': 'Plum',
+    'deconstruct.in': 'Deconstruct', 'drsheths.com': "Dr. Sheth's",
+    'aqualogica.in': 'Aqualogica', 'fixderma.com': 'Fixderma',
+    'consciouschemist.com': 'Conscious Chemist', 'discoverpilgrim.com': 'Pilgrim',
+    'mamaearth.in': 'Mamaearth', 'mcaffeine.com': 'mCaffeine',
+    'himalayawellness.in': 'Himalaya', 'biotique.com': 'Biotique',
+    'cosrx.com': 'COSRX',
+    'forestessentialsindia.com': 'Forest Essentials', 'kamaayurveda.in': 'Kama Ayurveda',
     'bigbasket.com': 'BigBasket', 'blinkit.com': 'Blinkit', 'zepto.com': 'Zepto',
     'jiomart.com': 'JioMart', 'medplusmart.com': 'MedPlus Mart',
 }
@@ -32,6 +42,7 @@ STRENGTH = re.compile(r'\d+(?:\.\d+)?\s*%')
 def tokens(text):
     text = unicodedata.normalize('NFKD', str(text)).casefold()
     text = ''.join(x for x in text if not unicodedata.combining(x))
+    text = re.sub(r"(?<=[a-z])['’](?=[a-z])", '', text)
     text = re.sub(r'(?<=\d)(?=[a-z])', ' ', text)
     return set(re.findall(r'[a-z0-9]+', text)) - STOP
 

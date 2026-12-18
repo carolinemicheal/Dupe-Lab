@@ -1,8 +1,9 @@
 import json
 from django.shortcuts import render, get_object_or_404
 from django.http import JsonResponse
-from django.views.decorators.http import require_GET
-from django.db.models import Q, F, OuterRef, Subquery
+from django.views.decorators.http import require_GET, require_http_methods
+from django.core.paginator import Paginator
+from django.db.models import Q, F, OuterRef, Subquery, Case, When, Value, IntegerField
 from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -11,6 +12,7 @@ from .models import Product, SimilarityCache, PriceHistory
 from .serializers import ProductSerializer, ProductDetailSerializer
 from .price_fetcher import get_price_snapshot, refresh_product_prices, PriceLookupError, PRICE_TTL
 from .price_matching import MARKETS, safe_offer_url
+from .discovery import INDIAN_BRANDS, GLOBAL_BRANDS, discover, shopping_fallback
 
 
 def home(request):
@@ -43,6 +45,7 @@ def product_list(request):
     max_price    = request.GET.get('max_price', '').strip()
     made_in_india = request.GET.get('made_in_india', '')
     is_ayurvedic = request.GET.get('is_ayurvedic', '')
+    indian_brands_only = request.GET.get('indian_brands', '')
     sort         = request.GET.get('sort', '')
     # A shopping market controls retailer prices, not the catalog's reference currency.
     # Keep old currency-filter URLs working while changing their meaning to market.
@@ -66,11 +69,11 @@ def product_list(request):
     ).annotate(market_price=Subquery(quotes.values('price')[:1]))
 
     if query:
-        products = products.filter(
-            Q(name__icontains=query) |
-            Q(brand__icontains=query) |
-            Q(ingredients__icontains=query)
-        )
+        # Support combined brand + product searches (e.g. Cetaphil cleanser).
+        for term in query.split()[:12]:
+            products = products.filter(
+                Q(name__icontains=term) | Q(brand__icontains=term) | Q(ingredients__icontains=term)
+            )
     if category:
         products = products.filter(category=category)
     if skin_type in {'dry','oily','normal','combination','sensitive'}:
@@ -84,6 +87,9 @@ def product_list(request):
                     products = products.filter(**{lookup: value})
             except InvalidOperation:
                 pass
+    indian_brand_q = Q(brand__in=INDIAN_BRANDS)
+    if indian_brands_only:
+        products = products.filter(indian_brand_q)
     if made_in_india:
         products = products.filter(made_in_india=True)
     if is_ayurvedic:
@@ -94,14 +100,23 @@ def product_list(request):
     elif sort == 'price_desc':
         products = products.order_by(F('market_price').desc(nulls_last=True), 'brand', 'name')
     elif sort == 'rank':
-        products = products.order_by('-rank')
+        products = products.order_by(F('rank').desc(nulls_last=True), 'brand', 'name')
+    elif market == 'in':
+        products = products.annotate(india_first=Case(
+            When(indian_brand_q, then=Value(0)), default=Value(1), output_field=IntegerField(),
+        )).order_by('india_first', 'brand', 'name')
 
     if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
         serializer = ProductSerializer(products[:20], many=True)
         return JsonResponse({'products': serializer.data, 'count': products.count()})
 
+    page = Paginator(products, 60).get_page(request.GET.get('page'))
+    params = request.GET.copy()
+    params.pop('page', None)
     return render(request, 'products/product_list.html', {
-        'products': products[:60],
+        'products': page.object_list,
+        'page': page,
+        'page_params': params.urlencode(),
         'query': query,
         'category': category,
         'skin_type': skin_type,
@@ -111,10 +126,32 @@ def product_list(request):
         'market_info': MARKETS[market],
         'max_price': max_price,
         'made_in_india': made_in_india,
+        'indian_brands_only': indian_brands_only,
         'is_ayurvedic': is_ayurvedic,
         'sort': sort,
         'categories': Product.CATEGORY_CHOICES,
-        'total': products.count(),
+        'total': page.paginator.count,
+    })
+
+
+@require_http_methods(['GET', 'POST'])
+def product_discovery(request):
+    params = request.POST if request.method == 'POST' else request.GET
+    query = ' '.join(params.get('q', '').split())[:100]
+    market = params.get('market', 'in')
+    if market not in MARKETS:
+        market = 'in'
+    result, error = None, None
+    if request.method == 'POST':
+        try:
+            result = discover(query, market)
+        except PriceLookupError as exc:
+            error = str(exc)
+    return render(request, 'products/discover.html', {
+        'query': query, 'market': market, 'markets': MARKETS,
+        'market_info': MARKETS[market], 'result': result, 'error': error,
+        'indian_brands': INDIAN_BRANDS, 'global_brands': GLOBAL_BRANDS,
+        'external_search': shopping_fallback(query, market) if query else '',
     })
 
 

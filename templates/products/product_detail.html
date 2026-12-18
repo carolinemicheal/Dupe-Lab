@@ -72,6 +72,7 @@
                 <p style="font-size:0.78rem;color:var(--ink-lt);margin-top:8px;">Catalog reference: {{ product.price|money:product.currency }} (not live)</p>
               {% endif %}
               <button type="button" onclick="refreshPrice({{ product.id }})" id="refresh-btn" class="btn-primary mt-3">Check prices</button>
+              <a href="{% url 'products:discover' %}?q={{ product.brand|urlencode }}%20{{ product.name|urlencode }}&amp;market={{ market }}" class="btn-outline mt-3">Broader retailer search</a>
               <p id="refresh-status" role="status" aria-live="polite" style="font-size:0.78rem;margin-top:8px;"></p>
             </section>
             <!-- ── End Price Section ── -->
@@ -119,6 +120,13 @@
         <div class="flex items-center justify-between mb-4">
           <h2 style="font-size:1.3rem;font-weight:400;">Ingredients <span style="color:var(--ink-lt);font-size:0.9rem;font-family:'DM Sans';">({{ product.ingredient_count }})</span></h2>
           <span style="font-size:0.75rem;color:var(--ink-lt);">Click for details</span>
+        </div>
+        <div class="mb-3" style="color:var(--ink-lt);font-size:0.78rem;">
+          {% if product.ingredient_source_url %}
+          <a href="{{ product.ingredient_source_url }}" target="_blank" rel="noopener noreferrer" style="text-decoration:underline;">Brand-published ingredient list</a> · Checked {{ product.ingredient_checked_on|date:"d M Y" }}. Compare against your package; formulas can change by region and batch.
+          {% else %}
+          Catalog ingredient list; original source not documented. Check the package before relying on ingredient similarity.
+          {% endif %}
         </div>
         <div id="ingredient-chips">
           {% for ing in ingredients %}

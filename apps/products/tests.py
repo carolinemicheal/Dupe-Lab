@@ -164,3 +164,79 @@ class PriceFlowTests(TestCase):
         product=Product.objects.get(brand='CeraVe',name='Moisturizing Cream')
         self.assertEqual(product.currency,'USD')
         self.assertEqual(product.price,Decimal('16.99'))
+
+@override_settings(SERPER_API_KEY='test-api-key', DISCOVERY_DAILY_LIMIT=2)
+class DiscoveryTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.url = reverse('products:discover')
+        self.listing = {'title': 'Foxtale Hydrating Face Wash 100 ml', 'price': '₹395',
+                        'source': 'Foxtale', 'link': 'https://foxtale.in/products/the-daily-duet-cleanser'}
+
+    def test_get_and_brand_shortcuts_do_not_consume_credits(self):
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            page = self.client.get(self.url, {'q': 'Foxtale', 'market': 'in'})
+            self.assertContains(page, 'Foxtale')
+            self.assertContains(page, 'Beauty of Joseon')
+            self.assertContains(page, 'Search retailers')
+            post.assert_not_called()
+
+    def test_discovery_no_catalog_mutation_and_cache(self):
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {'shopping': [
+                self.listing, self.listing, {**self.listing, 'price': 'USD 3'},
+                {**self.listing, 'title': 'Different brand lotion'},
+                {**self.listing, 'link': 'https://foxtale.in.evil.example/fake'},
+                {**self.listing, 'availability': 'Out of stock'},
+            ]}
+            response = self.client.post(self.url, {'q': 'Foxtale', 'market': 'in'})
+            self.assertContains(response, 'INR 395.00')
+            self.assertContains(response, 'No ingredient match calculated')
+            self.assertEqual(len(response.context['result']['offers']), 1)
+            self.assertEqual(post.call_args.kwargs['json']['gl'], 'in')
+            self.assertEqual(Product.objects.count(), 0)
+            self.assertEqual(PriceHistory.objects.count(), 0)
+            self.client.post(self.url, {'q': 'foxtale', 'market': 'in'})
+            self.assertEqual(post.call_count, 1)
+            self.client.post(self.url, {'q': 'Foxtale', 'market': 'ca'})
+            self.assertEqual(post.call_count, 2)
+            limit = self.client.post(self.url, {'q': 'Minimalist', 'market': 'in'})
+            self.assertContains(limit, 'discovery limit')
+            self.assertContains(limit, 'Open Google Shopping')
+            self.assertEqual(post.call_count, 2)
+
+    def test_empty_search_has_fallback(self):
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {'shopping': []}
+            response = self.client.post(self.url, {'q': 'Cetaphil', 'market': 'in'})
+            self.assertContains(response, 'No relevant listings')
+            self.assertContains(response, 'Open Google Shopping')
+
+    def test_source_backed_catalog_and_indian_brand_filter(self):
+        call_command('load_products', verbosity=0)
+        self.assertEqual(Product.objects.count(), 45)
+        self.assertEqual(Product.objects.exclude(ingredient_source_url='').count(), 10)
+        product = Product.objects.get(brand='Minimalist', name='Hyaluronic Acid 2% Face Serum')
+        self.assertIsNone(product.price)
+        self.assertIsNone(product.rank)
+        self.assertIn('1,2-Hexanediol', product.get_ingredient_list())
+        self.assertTrue(product.made_in_india)
+        page = self.client.get(reverse('products:detail', args=[product.slug]))
+        self.assertContains(page, 'Brand-published ingredient list')
+        self.assertContains(page, product.ingredient_source_url)
+        self.assertContains(page, 'Broader retailer search')
+        page = self.client.get(reverse('products:list'), {'indian_brands': '1'})
+        self.assertEqual(page.context['total'], 9)
+        page = self.client.get(reverse('products:list'), {'q': 'minimalist salicylic acid'})
+        self.assertContains(page, 'Salicylic Acid 2% Face Serum')
+        self.assertEqual(page.context['total'], 1)
+
+    def test_catalog_pagination(self):
+        for i in range(61):
+            Product.objects.create(brand='Catalog Brand', name=f'Cream {i}', ingredients='water')
+        page = self.client.get(reverse('products:list'), {'page': 2, 'q': 'Catalog Brand'})
+        self.assertEqual(page.context['total'], 61)
+        self.assertEqual(len(page.context['products']), 1)
+
+    def test_apostrophe_brand_matching(self):
+        self.assertTrue(match_product('Reequil Sunscreen SPF 50', "Re'equil", 'Sunscreen SPF 50'))

@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% load price_tags %}
+{% block title %}Discover Products — Dupe Lab{% endblock %}
+{% block content %}
+<div class="max-w-6xl mx-auto px-6 py-10">
+  <a href="{% url 'products:list' %}?market={{ market }}" class="btn-outline mb-5">← Ingredient catalog</a>
+  <h1 style="font-size:2.2rem;font-weight:400;">Discover skincare products</h1>
+  <p class="mt-2 mb-5" style="color:var(--ink-lt);">Search retailer listings for any Indian or international skincare brand. These results are shopping listings, not verified ingredient formulas.</p>
+  <form method="post" class="card p-5 mb-6">
+    {% csrf_token %}
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+      <input class="search-input md:col-span-2" name="q" value="{{ query }}" placeholder="Brand or product name" maxlength="100" required aria-label="Brand or product name">
+      <select class="search-input" name="market" aria-label="Shopping country">
+        {% for code, info in markets.items %}
+        <option value="{{ code }}" {% if market == code %}selected{% endif %}>{{ info.name }} · {{ info.currency }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn-primary" type="submit">Search retailers</button>
+    </div>
+    {% if query %}<div class="mt-3 flex gap-3 flex-wrap">
+      <a href="{% url 'products:list' %}?q={{ query|urlencode }}&market={{ market }}" class="btn-outline">Search ingredient catalog</a>
+      <a href="{{ external_search }}" rel="noopener noreferrer" target="_blank" class="btn-outline">Open Google Shopping</a>
+    </div>{% endif %}
+  </form>
+  {% if error %}<div class="card p-5 mb-6" role="alert">{{ error }}</div>{% endif %}
+  {% if result %}
+  <div class="mb-4">
+    <h2 style="font-size:1.5rem;">{{ result.offers|length }} retailer listing{{ result.offers|length|pluralize }} · {{ market_info.currency }}</h2>
+    <p style="font-size:0.85rem;color:var(--ink-lt);">Retrieved {{ result.checked_at|date:"d M Y, H:i T" }}. Package sizes, formulations, shipping and stock may differ. Compare like-for-like before purchasing.</p>
+  </div>
+  {% if result.offers %}
+  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
+    {% for offer in result.offers %}
+    <article class="card p-5 flex flex-col gap-3">
+      <p class="pill pill-mist self-start">{{ offer.retailer }}</p>
+      <h3 class="font-medium flex-1">{{ offer.title }}</h3>
+      <p style="font-size:1.3rem;color:var(--sage-dk);">{{ offer.price|money:market_info.currency }}</p>
+      <p style="font-size:0.78rem;color:var(--ink-lt);">{% if offer.in_stock %}Reported in stock{% else %}Availability unverified{% endif %} · No ingredient match calculated</p>
+      <a href="{{ offer.url }}" target="_blank" rel="noopener noreferrer" class="btn-outline">View listing ↗</a>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="card p-6 mb-6">
+    <p>No relevant listings with a supported currency and link were returned ({{ result.returned }} raw results). You can refine the brand or product name or open the shopping search above.</p>
+  </div>
+  {% endif %}
+  {% endif %}
+  <div class="card p-6 mb-5">
+    <h2 style="font-size:1.4rem;">Explore Indian skincare brands</h2>
+    <div class="flex flex-wrap gap-2 mt-4">
+      {% for brand in indian_brands %}<a href="?q={{ brand|urlencode }}&market={{ market }}" class="btn-outline" style="font-size:0.78rem;padding:7px 12px;">{{ brand }}</a>{% endfor %}
+    </div>
+  </div>
+  <div class="card p-6">
+    <h2 style="font-size:1.4rem;">Explore popular international brands</h2>
+    <div class="flex flex-wrap gap-2 mt-4">
+      {% for brand in global_brands %}<a href="?q={{ brand|urlencode }}&market={{ market }}" class="btn-outline" style="font-size:0.78rem;padding:7px 12px;">{{ brand }}</a>{% endfor %}
+    </div>
+  </div>
+</div>
+{% endblock %}

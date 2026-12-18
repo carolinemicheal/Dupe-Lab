@@ -10,6 +10,9 @@ Usage:
 """
 import csv
 import os
+from datetime import date
+from django.core.validators import URLValidator
+from urllib.parse import urlsplit
 from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 from apps.products.models import Product
@@ -97,15 +100,31 @@ class Command(BaseCommand):
                     for st in SKIN_TYPE_MAP:
                         skin_flags[SKIN_TYPE_MAP[st]] = st in skin_type_str
 
+                    source_url = (row.get('ingredient_source_url') or '').strip()
+                    checked_raw = (row.get('ingredient_checked_on') or '').strip()
+                    checked_on = date.fromisoformat(checked_raw) if checked_raw else None
+                    if source_url:
+                        URLValidator(schemes=['https'])(source_url)
+                        if urlsplit(source_url).username or urlsplit(source_url).password:
+                            raise ValueError('Ingredient source URL must not include credentials')
+                        if not checked_on:
+                            raise ValueError('Dated ingredient source is required')
+                    elif checked_on:
+                        raise ValueError('Ingredient check date requires a source URL')
                     defaults = {
                         'category': category,
                         'price': price,
                         'currency': (row.get('currency') or 'UNK').strip().upper(),
                         'rank': rank,
                         'ingredients': ingredients,
+                        'ingredient_source_url': source_url,
+                        'ingredient_checked_on': checked_on,
+
                         **skin_flags,
                     }
 
+                    if (row.get('made_in_india') or '').strip():
+                        defaults['made_in_india'] = row['made_in_india'].strip().lower() in ('true', '1', 'yes')
                     product, was_created = Product.objects.update_or_create(
                         brand=brand,
                         name=name,

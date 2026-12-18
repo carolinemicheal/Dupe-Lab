@@ -7,6 +7,7 @@ app_name = 'products'
 urlpatterns = [
     path('', views.home, name='home'),
     path('products/', views.product_list, name='list'),
+    path('discover-products/', views.product_discovery, name='discover'),
     path('products/<slug:slug>/', views.product_detail, name='detail'),
     path('search/autocomplete/', views.search_autocomplete, name='autocomplete'),
     path('products/refresh-price/<int:product_id>/', views.refresh_price, name='refresh_price'),
