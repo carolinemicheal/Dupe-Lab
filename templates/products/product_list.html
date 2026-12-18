@@ -200,7 +200,7 @@
           <div>
             {% if product.market_price is not None %}
               <div class="price-inr">{{ product.market_price|money:market_info.currency }}</div>
-              <div style="font-size:0.68rem;color:var(--ink-lt);">Lowest listed · {{ product.market_retailer }} · {{ product.market_checked_at|date:"d M, H:i" }}</div>
+              <div style="font-size:0.68rem;color:var(--ink-lt);">Lowest listed · {% if product.market_listing_source == "discovery" %}Discovery title match · {% else %}Product search · {% endif %}{{ product.market_retailer }} · {{ product.market_checked_at|date:"d M, H:i" }}</div>
             {% elif product.last_listing_price is not None %}
               <div style="font-size:0.95rem;color:var(--ink-lt);">{{ product.last_listing_price|money:market_info.currency }}</div>
               <div style="font-size:0.68rem;color:var(--ink-lt);">Older listing (not current) · {{ product.last_listing_retailer }} · {{ product.last_listing_at|date:"d M, H:i" }}</div>

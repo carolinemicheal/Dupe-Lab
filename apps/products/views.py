@@ -59,7 +59,7 @@ def product_list(request):
     latest = PriceHistory.objects.filter(
         product_id=OuterRef('pk'), market=market, currency=currency,
         batch_id__isnull=False, fetched_at__gte=timezone.now()-PRICE_TTL,
-    ).order_by('-fetched_at', '-pk')
+    ).order_by('-lookup_source', '-fetched_at', '-pk')
     quotes = PriceHistory.objects.filter(
         product_id=OuterRef('pk'), batch_id=OuterRef('offer_batch'), market=market,
         currency=currency,
@@ -79,6 +79,7 @@ def product_list(request):
         last_listing_at=Subquery(all_history.values('fetched_at')[:1]),
         offer_batch=Subquery(latest.values('batch_id')[:1]),
         market_checked_at=Subquery(latest.values('fetched_at')[:1]),
+        market_listing_source=Subquery(latest.values('lookup_source')[:1]),
     ).annotate(market_price=Subquery(quotes.values('price')[:1]),
                market_retailer=Subquery(quotes.values('retailer')[:1]),
                last_listing_price=Subquery(last_quotes.values('price')[:1]),
@@ -217,6 +218,17 @@ def product_detail(request, slug):
     price_snapshot = get_price_snapshot(product, market)
     for offer in price_snapshot['offers']:
         offer.package = listing_package(offer)
+    supplementary_discovery = None
+    if price_snapshot['lookup_source'] == 'product':
+        discovery_snapshot = get_price_snapshot(product, market, lookup_source='discovery')
+        if discovery_snapshot['offers'] and not discovery_snapshot['stale']:
+            known = {(o.retailer.casefold(), o.url, o.title.casefold(), o.price) for o in price_snapshot['offers']}
+            discovery_snapshot['offers'] = [o for o in discovery_snapshot['offers']
+                if (o.retailer.casefold(), o.url, o.title.casefold(), o.price) not in known]
+            if discovery_snapshot['offers']:
+                for offer in discovery_snapshot['offers']:
+                    offer.package = listing_package(offer)
+                supplementary_discovery = discovery_snapshot
     ingredients   = product.get_ingredient_list()
 
     # ── Similar products ──────────────────────────────────────
@@ -260,6 +272,7 @@ def product_detail(request, slug):
         'markets': MARKETS,
         'market_info': MARKETS[market],
         'price_snapshot': price_snapshot,
+        'supplementary_discovery': supplementary_discovery,
         'ingredients':      ingredients,
         'similar_products': similar_cache,
         'budget_dupes':     budget_dupes,
@@ -342,6 +355,7 @@ def refresh_price(request, product_id):
         'market': market,
         'currency': MARKETS[market]['currency'],
         'checked_at': snapshot['checked_at'],
+        'lookup_source': snapshot['lookup_source'],
         'message': {
             'updated': 'Listings updated.',
             'cached': 'Showing recently checked listings.',
@@ -355,7 +369,7 @@ def serialize_offer(offer):
     package = listing_package(offer)
     return {'retailer': offer.retailer, 'price': str(offer.price),
             'currency': offer.currency, 'title': offer.title, 'url': offer.url,
-            'in_stock': offer.in_stock,
+            'in_stock': offer.in_stock, 'lookup_source': offer.lookup_source,
             'package_size': str(package['amount']) if package else None,
             'package_unit': package['unit'] if package else None,
             'price_per_100': str(package['per100']) if package else None}
@@ -370,5 +384,6 @@ def api_product_prices(request, product_id):
     return JsonResponse({
         'product_id': product.pk, 'market': market, 'currency': MARKETS[market]['currency'],
         'checked_at': snapshot['checked_at'], 'stale': snapshot['stale'],
+        'lookup_source': snapshot['lookup_source'],
         'offers': [serialize_offer(offer) for offer in snapshot['offers']],
     })

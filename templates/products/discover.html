@@ -27,6 +27,13 @@
   <div class="mb-4">
     <h2 style="font-size:1.5rem;">{{ result.offers|length }} retailer listing{{ result.offers|length|pluralize }} · {{ market_info.currency }}</h2>
     <p style="font-size:0.85rem;color:var(--ink-lt);">Retrieved {{ result.checked_at|date:"d M Y, H:i T" }}. {% if result.market_confirmed %}Provider confirmed {{ market_info.name }}.{% endif %} Package sizes, formulations, shipping and stock may differ. Compare like-for-like before purchasing.</p>
+    {% if result.catalog_matches.error %}
+      <p role="status" style="font-size:0.82rem;color:var(--ink-lt);">Shopping results are available, but catalog price saving failed.</p>
+    {% elif result.catalog_matches.market_unconfirmed %}
+      <p style="font-size:0.82rem;color:var(--ink-lt);">The shopping provider did not confirm the country; no catalog prices were saved.</p>
+    {% else %}
+      <p style="font-size:0.85rem;color:var(--sage-dk);">{{ result.catalog_matches.products_matched }} catalog product{{ result.catalog_matches.products_matched|pluralize }} matched · {{ result.catalog_matches.offers_saved }} listing{{ result.catalog_matches.offers_saved|pluralize }} recorded without extra shopping requests. Dedicated product searches are preferred for current prices.</p>
+    {% endif %}
   </div>
   {% if result.offers %}
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
@@ -37,6 +44,10 @@
       <p style="font-size:1.3rem;color:var(--sage-dk);">{{ offer.price|money:market_info.currency }}</p>
       <p style="font-size:0.78rem;color:var(--ink-lt);">{% if offer.in_stock %}Reported in stock{% else %}Availability unverified{% endif %} · No ingredient match calculated</p>
       <a href="{{ offer.url }}" target="_blank" rel="noopener noreferrer" class="btn-outline">{% if offer.search_only %}Search for this product ↗{% else %}View listing ↗{% endif %}</a>
+      {% if offer.catalog_slug %}
+      <a href="{% url 'products:detail' offer.catalog_slug %}?market={{ market }}" class="btn-primary">View catalog product</a>
+      <p style="font-size:0.72rem;color:var(--sage-dk);">Catalog title matched; formulation and package still need verification.</p>
+      {% endif %}
       {% if offer.search_only %}<p style="font-size:0.72rem;color:var(--ink-lt);">No direct listing link supplied; price is provider-reported.</p>{% endif %}
     </article>
     {% endfor %}

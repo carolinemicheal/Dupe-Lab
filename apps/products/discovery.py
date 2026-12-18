@@ -1,5 +1,7 @@
-"""Retailer discovery is deliberately separate from the ingredient catalog."""
+"""Retailer discovery with conservative reuse of existing catalog title matches."""
 import hashlib
+import logging
+from django.db import DatabaseError
 from urllib.parse import urlencode
 
 from django.conf import settings
@@ -7,6 +9,7 @@ from django.core.cache import cache
 from django.utils import timezone
 
 from .price_fetcher import PriceLookupError, search_shopping
+from .discovery_matching import reuse_discovery_offers
 from .price_matching import (MARKETS, availability, extract_price, identify_retailer,
                              safe_offer_url, tokens, listing_market_mismatch)
 
@@ -51,7 +54,7 @@ def discover(query, market):
     if market not in MARKETS:
         raise PriceLookupError('Unsupported shopping market.')
     digest = hashlib.sha256(query.casefold().encode()).hexdigest()
-    key = f'discovery:v2:{market}:{digest}'
+    key = f'discovery:v3:{market}:{digest}'
     previous = cache.get(key)
     if previous is not None:
         return previous
@@ -122,6 +125,18 @@ def discover(query, market):
             'returned': len(items), 'checked_at': timezone.now(), 'diagnostics': counts,
             'market_confirmed': response.confirmed_market,
         }
+        # This runs once per successful uncached, user-initiated response. A
+        # cache hit must never create new rows or make old prices appear newer.
+        try:
+            result['catalog_matches'] = reuse_discovery_offers(
+                result['offers'], market, result['checked_at'],
+                market_confirmed=response.confirmed_market)
+        except DatabaseError:
+            logging.getLogger(__name__).exception('Discovery price reuse failed')
+            for offer in result['offers']:
+                offer.pop('catalog_slug', None)
+                offer.pop('catalog_name', None)
+            result['catalog_matches'] = {'error': True, 'products_matched': 0, 'offers_saved': 0}
         cache.set(key, result, timeout=6 * 60 * 60)
         return result
     finally:

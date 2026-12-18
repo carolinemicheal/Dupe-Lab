@@ -38,7 +38,7 @@ def current_listings(products, market):
     currency = MARKETS[market]['currency']
     latest = PriceHistory.objects.filter(product_id=OuterRef('product_id'),
         market=market, currency=currency, batch_id__isnull=False,
-        fetched_at__gte=cutoff).order_by('-fetched_at', '-pk')
+        fetched_at__gte=cutoff).order_by('-lookup_source', '-fetched_at', '-pk')
     rows = PriceHistory.objects.filter(product_id__in=by_id, market=market,
         currency=currency, batch_id=Subquery(latest.values('batch_id')[:1]),
         fetched_at__gte=cutoff, price__gt=0).exclude(in_stock=False).order_by('price', 'pk')
