@@ -59,6 +59,9 @@
                     <div style="text-align:right;white-space:nowrap;">
                       {% if forloop.first and not price_snapshot.stale %}<span class="pill pill-sage" style="font-size:0.62rem;">Lowest listed</span>{% endif %}
                       <p style="font-size:1.05rem;color:var(--sage-dk);font-weight:600;">{{ offer.price|money:offer.currency }}</p>
+                      {% if offer.package %}
+                        <p style="font-size:0.73rem;">{{ offer.package.amount }} {{ offer.package.unit }} · {{ offer.package.per100|money:offer.currency }} / 100 {{ offer.package.unit }}</p>
+                      {% else %}<p style="font-size:0.7rem;color:var(--ink-lt);">Package size unconfirmed</p>{% endif %}
                       <span style="font-size:0.7rem;">View listing ↗</span>
                     </div>
                   </a>
@@ -95,7 +98,7 @@
         </div>
 
         <div class="flex gap-3 mt-5 flex-wrap">
-          <a href="{% url 'recommendations:dupe_finder' product.slug %}" class="btn-primary">
+          <a href="{% url 'recommendations:dupe_finder' product.slug %}?market={{ market }}" class="btn-primary">
             🔬 Find Dupes
           </a>
           {% if product.purchase_url %}
@@ -442,7 +445,7 @@
           {% endfor %}
         </div>
 
-        <a href="{% url 'recommendations:dupe_finder' product.slug %}" class="btn-primary mt-4"
+        <a href="{% url 'recommendations:dupe_finder' product.slug %}?market={{ market }}" class="btn-primary mt-4"
            style="width:100%;text-align:center;display:block;">
           See all recommendations →
         </a>
@@ -453,7 +456,7 @@
           <p style="font-size:0.82rem;color:var(--ink-lt);margin-bottom:12px;">
             Run the full analysis to discover budget dupes.
           </p>
-          <a href="{% url 'recommendations:dupe_finder' product.slug %}" class="btn-primary" style="display:inline-block;">
+          <a href="{% url 'recommendations:dupe_finder' product.slug %}?market={{ market }}" class="btn-primary" style="display:inline-block;">
             Find Dupes
           </a>
         </div>

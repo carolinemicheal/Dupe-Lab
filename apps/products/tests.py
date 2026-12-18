@@ -307,3 +307,135 @@ class CatalogValidationTests(TestCase):
             with self.assertRaises(CommandError):
                 call_command('validate_catalog', csv=str(csv_path), require_source=True, stderr=StringIO())
         self.assertEqual(Product.objects.count(), 0)
+
+
+@override_settings(SERPER_API_KEY='test-api-key', SERPER_DAILY_REQUEST_LIMIT=3,
+                   PRICE_BATCH_DAILY_LIMIT=2, AUTO_PRICE_REFRESH_ENABLED=False)
+class PriceBatchTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.products = [Product.objects.create(brand='TestBrand', name=f'Cream {i}',
+                            ingredients='Water, Glycerin', category='moisturizer') for i in range(4)]
+
+    def test_batch_rotates_and_daily_budget_shared_with_discovery(self):
+        from .models import ShoppingRequestDay, PriceRefreshState
+        from .price_fetcher import refresh_price_batch, search_shopping, PriceBudgetExceeded
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {'searchParameters': {'gl': 'in'}, 'shopping': []}
+            first = refresh_price_batch(limit=1)
+            self.assertEqual(first['no_matches'], 1)
+            cache.clear()  # simulate a process restart
+            second = refresh_price_batch(limit=3)
+            self.assertEqual(second['no_matches'], 1)
+            self.assertIn('limit reached', second['error'])
+            self.assertEqual(post.call_count, 2)
+            attempted = set(PriceRefreshState.objects.filter(attempted_at__isnull=False).values_list('product_id', flat=True))
+            self.assertEqual(attempted, {self.products[0].pk, self.products[1].pk})
+            search_shopping('TestBrand skincare')
+            with self.assertRaises(PriceBudgetExceeded):
+                search_shopping('Another query')
+            self.assertEqual(post.call_count, 3)
+        day = ShoppingRequestDay.objects.get()
+        self.assertEqual(day.requests, 3)
+        self.assertEqual(day.batch_requests, 2)
+        self.assertEqual(PriceHistory.objects.count(), 0)
+        page = self.client.get(reverse('products:list'))
+        self.assertContains(page, 'No reliable retailer match')
+
+    def test_disabled_scheduled_command_never_calls_provider(self):
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            call_command('refresh_prices', scheduled=True, verbosity=0)
+            post.assert_not_called()
+
+    @override_settings(SERPER_DAILY_REQUEST_LIMIT=20, PRICE_BATCH_DAILY_LIMIT=20)
+    def test_admin_batch_limits_selected_products(self):
+        from django.contrib.auth import get_user_model
+        from .models import ShoppingRequestDay
+        user = get_user_model().objects.create_superuser('owner', 'owner@example.com', 'test-password')
+        self.client.force_login(user)
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {'shopping': []}
+            page = self.client.post(reverse('admin:products_product_changelist'), {
+                'action': 'refresh_selected_india_prices',
+                '_selected_action': [p.pk for p in self.products],
+            }, follow=False)
+            self.assertEqual(post.call_count, 3)
+            self.assertEqual(ShoppingRequestDay.objects.get().batch_requests, 3)
+            self.assertEqual(page.status_code, 302)
+
+    def test_on_demand_cooldown_survives_cache_reset(self):
+        from .price_fetcher import refresh_product_prices
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {'shopping': []}
+            self.assertEqual(refresh_product_prices(self.products[0])[1], 'no_matches')
+            cache.clear()
+            self.assertEqual(refresh_product_prices(self.products[0])[1], 'cooldown')
+            self.assertEqual(post.call_count, 1)
+
+
+class ComparablePricingTests(TestCase):
+    def setUp(self):
+        self.base = Product.objects.create(brand='Brand A', name='Cream', ingredients='Water, Glycerin',
+                                          category='moisturizer', price=30, currency='USD')
+        self.other = Product.objects.create(brand='Brand B', name='Cream', ingredients='Water, Glycerin',
+                                           category='moisturizer', price=10, currency='USD')
+        SimilarityCache.objects.create(product_a=self.base, product_b=self.other, similarity_score=.9)
+        self.candidates = [{'product': self.other, 'similarity_score': .9}]
+
+    def add_listing(self, product, amount, description, market='in', **extras):
+        save_prices_to_history(product, [{
+            'retailer': 'Nykaa', 'price': Decimal(amount),
+            'url': 'https://www.nykaa.com/cream',
+            'title': f'{product.brand} {product.name} {description}', 'in_stock': None,
+            **extras,
+        }], market)
+
+    def test_normalized_savings_and_market_filter(self):
+        from .live_comparison import live_budget_dupes
+        self.add_listing(self.base, '600', '50ml')
+        self.add_listing(self.other, '500', '100ml')
+        rows = live_budget_dupes(self.base, self.candidates, 'in')
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['base_per100'], Decimal('1200.00'))
+        self.assertEqual(rows[0]['candidate_per100'], Decimal('500.00'))
+        self.assertEqual(rows[0]['savings_per100'], Decimal('700.00'))
+        self.assertEqual(rows[0]['savings_percent'], 58.3)
+        self.assertFalse(live_budget_dupes(self.base, self.candidates, 'ca'))
+        with patch('apps.recommendations.views.get_engine', side_effect=RuntimeError('use cache')):
+            with patch('apps.products.price_fetcher.requests.post') as post:
+                page = self.client.get(reverse('recommendations:dupe_finder', args=[self.base.slug]) + '?market=in')
+                self.assertContains(page, 'Save INR 700.00 per 100 ml')
+                api = self.client.get(reverse('recommendations:api_dupes'), {'product_id': self.base.pk, 'market': 'in'}).json()
+                self.assertEqual(api['dupes'][0]['savings_per100'], '700.00')
+                post.assert_not_called()
+        page = self.client.get(reverse('products:detail', args=[self.base.slug]))
+        self.assertContains(page, 'INR 1,200.00 / 100 ml')
+        page = self.client.get(reverse('products:list'), {'market': 'in', 'priced_only': '1'})
+        self.assertEqual(page.context['priced_count'], 2)
+        PriceHistory.objects.filter(product=self.other).update(fetched_at=timezone.now()-timedelta(days=2))
+        page = self.client.get(reverse('products:list'), {'market': 'in'})
+        self.assertContains(page, 'Older listing (not current)')
+        self.assertEqual(page.context['priced_count'], 1)
+        page = self.client.get(reverse('products:list'), {'market': 'in', 'priced_only': '1'})
+        self.assertEqual(page.context['total'], 1)
+
+    def test_size_ambiguity_cross_unit_stale_and_wrong_variant(self):
+        from .live_comparison import live_budget_dupes, package_measure
+        self.assertIsNone(package_measure('Cream pack of 2 50ml'))
+        self.assertIsNone(package_measure('Cream 2x50ml'))
+        self.assertIsNone(package_measure('Cream 50ml x 2'))
+        self.assertIsNone(package_measure('Cream travel size 50ml'))
+        self.assertIsNone(package_measure('Cream 50ml 1.7 fl oz'))
+        self.assertIsNone(package_measure('Cream 50g and 100g'))
+        self.assertIsNone(package_measure('Cream'))
+        self.add_listing(self.base, '600', '50ml')
+        for size in ['100g', 'pack of 2 100ml', 'unknown size']:
+            self.add_listing(self.other, '50', size)
+            self.assertFalse(live_budget_dupes(self.base, self.candidates, 'in'))
+        self.add_listing(self.other, '50', '100ml', title='Wrong Brand Cream 100ml')
+        self.assertFalse(live_budget_dupes(self.base, self.candidates, 'in'))
+        self.add_listing(self.other, '50', '100ml', in_stock=False)
+        self.assertFalse(live_budget_dupes(self.base, self.candidates, 'in'))
+        self.add_listing(self.other, '50', '100ml')
+        PriceHistory.objects.filter(product=self.other).update(fetched_at=timezone.now()-timedelta(days=2))
+        self.assertFalse(live_budget_dupes(self.base, self.candidates, 'in'))

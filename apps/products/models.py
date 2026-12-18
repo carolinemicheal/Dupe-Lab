@@ -171,3 +171,24 @@ class PriceHistory(models.Model):
 
     def __str__(self):
         return f"{self.product.name} — {self.currency or 'unknown'} {self.price} at {self.retailer}"
+
+class ShoppingRequestDay(models.Model):
+    """Persistent request-count limit shared by the web process and batch jobs."""
+    day = models.DateField(unique=True)
+    requests = models.PositiveIntegerField(default=0)
+    batch_requests = models.PositiveIntegerField(default=0)
+
+    def __str__(self):
+        return f"{self.day}: {self.requests} requests ({self.batch_requests} batch)"
+
+
+class PriceRefreshState(models.Model):
+    """Keep unsuccessful attempts visible and rotate batch work fairly."""
+    product = models.ForeignKey(Product, related_name='price_refresh_states', on_delete=models.CASCADE)
+    market = models.CharField(max_length=2)
+    attempted_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=20, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['product', 'market'], name='unique_product_refresh_market')]
+        indexes = [models.Index(fields=['market', 'attempted_at'], name='price_attempt_market_idx')]
