@@ -29,7 +29,8 @@ RETAILERS = {
     'consciouschemist.com': 'Conscious Chemist', 'discoverpilgrim.com': 'Pilgrim',
     'mamaearth.in': 'Mamaearth', 'mcaffeine.com': 'mCaffeine',
     'himalayawellness.in': 'Himalaya', 'biotique.com': 'Biotique',
-    'cosrx.com': 'COSRX',
+    'cosrx.com': 'COSRX', 'ceraveindia.com': 'CeraVe India',
+    'beautyofjoseon.com': 'Beauty of Joseon',
     'forestessentialsindia.com': 'Forest Essentials', 'kamaayurveda.in': 'Kama Ayurveda',
     'bigbasket.com': 'BigBasket', 'blinkit.com': 'Blinkit', 'zepto.com': 'Zepto',
     'jiomart.com': 'JioMart', 'medplusmart.com': 'MedPlus Mart',
@@ -126,6 +127,23 @@ def safe_offer_url(value):
         pass
     return ''
 
+def listing_market_mismatch(url, market):
+    """A Google listing may explicitly point to a different country."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+        if (parsed.hostname or '').lower() in {
+            'google.com', 'www.google.com', 'google.co.in', 'www.google.co.in',
+            'google.ca', 'www.google.ca',
+        }:
+            countries = parse_qs(parsed.query, max_num_fields=100).get('gl', [])
+            return any(country.lower() != market for country in countries)
+    except (ValueError, TypeError):
+        return False
+    return False
+
+
 def identify_retailer(source, url):
     host = (urlsplit(url).hostname or '').lower()
     for domain, name in RETAILERS.items():
@@ -143,10 +161,13 @@ def availability(item):
 
 def parse_offers(items, brand, name, market, diagnostics=None):
     results = {}
-    counts = {'returned': len(items), 'title_mismatch': 0, 'currency_or_price': 0, 'unsupported_link': 0, 'out_of_stock': 0, 'malformed': 0}
+    counts = {'returned': len(items), 'title_mismatch': 0, 'currency_or_price': 0, 'unsupported_link': 0, 'out_of_stock': 0, 'malformed': 0, 'wrong_market': 0}
     for item in items:
         if not isinstance(item, dict):
             counts['malformed'] += 1
+            continue
+        if listing_market_mismatch(item.get('link'), market):
+            counts['wrong_market'] += 1
             continue
         title = str(item.get('title') or '')[:500]
         if not match_product(title, brand, name):

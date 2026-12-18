@@ -26,7 +26,7 @@
   {% if result %}
   <div class="mb-4">
     <h2 style="font-size:1.5rem;">{{ result.offers|length }} retailer listing{{ result.offers|length|pluralize }} · {{ market_info.currency }}</h2>
-    <p style="font-size:0.85rem;color:var(--ink-lt);">Retrieved {{ result.checked_at|date:"d M Y, H:i T" }}. Package sizes, formulations, shipping and stock may differ. Compare like-for-like before purchasing.</p>
+    <p style="font-size:0.85rem;color:var(--ink-lt);">Retrieved {{ result.checked_at|date:"d M Y, H:i T" }}. {% if result.market_confirmed %}Provider confirmed {{ market_info.name }}.{% endif %} Package sizes, formulations, shipping and stock may differ. Compare like-for-like before purchasing.</p>
   </div>
   {% if result.offers %}
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
@@ -36,15 +36,20 @@
       <h3 class="font-medium flex-1">{{ offer.title }}</h3>
       <p style="font-size:1.3rem;color:var(--sage-dk);">{{ offer.price|money:market_info.currency }}</p>
       <p style="font-size:0.78rem;color:var(--ink-lt);">{% if offer.in_stock %}Reported in stock{% else %}Availability unverified{% endif %} · No ingredient match calculated</p>
-      <a href="{{ offer.url }}" target="_blank" rel="noopener noreferrer" class="btn-outline">View listing ↗</a>
+      <a href="{{ offer.url }}" target="_blank" rel="noopener noreferrer" class="btn-outline">{% if offer.search_only %}Search for this product ↗{% else %}View listing ↗{% endif %}</a>
+      {% if offer.search_only %}<p style="font-size:0.72rem;color:var(--ink-lt);">No direct listing link supplied; price is provider-reported.</p>{% endif %}
     </article>
     {% endfor %}
   </div>
   {% else %}
   <div class="card p-6 mb-6">
-    <p>No relevant listings with a supported currency and link were returned ({{ result.returned }} raw results). You can refine the brand or product name or open the shopping search above.</p>
+    <p>No usable shopping listings were returned ({{ result.returned }} raw results). You can refine the brand or product name or open the shopping search above.</p>
   </div>
   {% endif %}
+  <details class="mb-6" style="font-size:0.82rem;color:var(--ink-lt);">
+    <summary>Search diagnostics</summary>
+    <p>{{ result.returned }} raw listings; {{ result.diagnostics.wrong_market }} wrong country, {{ result.diagnostics.irrelevant }} irrelevant, {{ result.diagnostics.wrong_price }} wrong or missing price, {{ result.diagnostics.unsupported_link }} unsupported link, {{ result.diagnostics.missing_link }} missing link, {{ result.diagnostics.out_of_stock }} out of stock, {{ result.diagnostics.malformed }} malformed.</p>
+  </details>
   {% endif %}
   <div class="card p-6 mb-5">
     <h2 style="font-size:1.4rem;">Explore Indian skincare brands</h2>

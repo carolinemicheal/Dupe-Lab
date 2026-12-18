@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from .price_fetcher import PriceLookupError, search_shopping
 from .price_matching import (MARKETS, availability, extract_price, identify_retailer,
-                             safe_offer_url, tokens)
+                             safe_offer_url, tokens, listing_market_mismatch)
 
 INDIAN_BRANDS = (
     'Minimalist', 'Foxtale', "Re'equil", 'The Derma Co', 'Dot & Key', 'Plum',
@@ -51,7 +51,7 @@ def discover(query, market):
     if market not in MARKETS:
         raise PriceLookupError('Unsupported shopping market.')
     digest = hashlib.sha256(query.casefold().encode()).hexdigest()
-    key = f'discovery:v1:{market}:{digest}'
+    key = f'discovery:v2:{market}:{digest}'
     previous = cache.get(key)
     if previous is not None:
         return previous
@@ -67,27 +67,60 @@ def discover(query, market):
     try:
         if cache.incr(budget_key) > settings.DISCOVERY_DAILY_LIMIT:
             raise PriceLookupError('Today’s online discovery limit has been reached. Try the external shopping search below.')
-        items = search_shopping(query + ' skincare', market)
+        # The user-confirmed successful Playground query for a brand is
+        # exactly "<brand> skincare" with gl=in. Keep that known-good request.
+        response = search_shopping(query + ' skincare', market)
+        items = response.items
         offers = {}
+        counts = {'wrong_market': 0, 'irrelevant': 0, 'wrong_price': 0,
+                  'unsupported_link': 0, 'missing_link': 0, 'out_of_stock': 0,
+                  'malformed': 0}
         for item in items[:100]:
             if not isinstance(item, dict):
+                counts['malformed'] += 1
+                continue
+            if listing_market_mismatch(item.get('link'), market):
+                counts['wrong_market'] += 1
                 continue
             title = item.get('title')
             if not isinstance(title, str) or not query_matches(title, query):
+                counts['irrelevant'] += 1
                 continue
-            url = safe_offer_url(item.get('link'))
             price = extract_price(item.get('price'), market)
-            if not url or price is None or availability(item) is False:
+            if price is None:
+                counts['wrong_price'] += 1
                 continue
+            stock = availability(item)
+            if stock is False:
+                counts['out_of_stock'] += 1
+                continue
+            raw_url = item.get('link')
+            url = safe_offer_url(raw_url)
+            retailer = identify_retailer(item.get('source'), url)
+            search_only = False
+            if not url:
+                if raw_url:
+                    counts['unsupported_link'] += 1
+                    continue
+                # No direct listing link was supplied. When the provider
+                # explicitly confirmed the market, show a plainly labelled
+                # Google search link rather than inventing a retailer URL.
+                if not response.confirmed_market or not item.get('source'):
+                    counts['missing_link'] += 1
+                    continue
+                url = shopping_fallback(title[:200] + ' ' + retailer, market)
+                search_only = True
             offer = {
                 'title': title[:500], 'url': url, 'price': price,
-                'retailer': identify_retailer(item.get('source'), url),
-                'in_stock': availability(item),
+                'retailer': retailer, 'in_stock': stock, 'search_only': search_only,
             }
-            offers[(url, title.casefold())] = offer
+            # A single Google product link is often shared by multiple
+            # retailers and offers; do not collapse those into a single price.
+            offers[(retailer.casefold(), url, title.casefold(), price)] = offer
         result = {
             'offers': sorted(offers.values(), key=lambda x: (x['price'], x['title'])),
-            'returned': len(items), 'checked_at': timezone.now(),
+            'returned': len(items), 'checked_at': timezone.now(), 'diagnostics': counts,
+            'market_confirmed': response.confirmed_market,
         }
         cache.set(key, result, timeout=6 * 60 * 60)
         return result

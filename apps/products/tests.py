@@ -99,6 +99,19 @@ class PriceFlowTests(TestCase):
         response = self.client.post(self.refresh_url)
         self.assertEqual(response.status_code,503)
         self.assertIn('SERPER_API_KEY',response.json()['message'])
+    def test_exact_price_lookup_rejects_wrong_country_and_linkless(self):
+        listing = {'title': self.offer['title'], 'price': '₹599',
+                   'source': 'Nykaa', 'link': 'https://www.google.com/search?ibp=oshop&prds=pid:123&gl=us'}
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {
+                'searchParameters': {'gl': 'in'},
+                'shopping': [listing, {**listing, 'link': None}]}
+            result = self.client.post(self.refresh_url+'?market=in').json()
+            self.assertEqual(post.call_args.kwargs['json']['q'], 'CeraVe Moisturizing Cream India')
+        self.assertEqual(result['status'], 'no_matches')
+        self.assertIn('1 wrong-country listing', result['message'])
+        self.assertEqual(PriceHistory.objects.count(), 0)
+
     def test_dupes_no_cross_currency(self):
         dupe = Product.objects.create(brand='Other',name='Cream',ingredients='water,glycerin',price=Decimal('10'),currency='INR')
         pair=SimilarityCache.objects.create(product_a=self.product,product_b=dupe,similarity_score=0.85)
@@ -205,17 +218,54 @@ class DiscoveryTests(TestCase):
             self.assertContains(limit, 'Open Google Shopping')
             self.assertEqual(post.call_count, 2)
 
+    def test_confirmed_indian_market_preserves_retailers_and_linkless_discovery(self):
+        link = 'https://www.google.com/search?ibp=oshop&prds=pid:123&gl=in&udm=28'
+        listing = {'title': 'Minimalist 10% Niacinamide Face Serum', 'price': '₹236',
+                   'source': 'Myntra', 'link': link}
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {
+                'searchParameters': {'q': 'Minimalist skincare', 'gl': 'in', 'num': 40},
+                'shopping': [listing, listing,
+                             {**listing, 'source': 'Amazon.in', 'price': '₹949'},
+                             {**listing, 'source': 'Minimalist', 'price': '₹569', 'link': None},
+                             {**listing, 'link': link.replace('gl=in', 'gl=us')},
+                             {**listing, 'price': '$5'}]}
+            page = self.client.post(self.url, {'q': 'Minimalist', 'market': 'in'})
+            self.assertEqual(post.call_args.kwargs['json'], {
+                'q': 'Minimalist skincare', 'gl': 'in', 'num': 40, 'page': 1})
+        result = page.context['result']
+        self.assertTrue(result['market_confirmed'])
+        self.assertEqual(len(result['offers']), 3)
+        self.assertEqual(result['diagnostics']['wrong_market'], 1)
+        self.assertEqual(result['diagnostics']['wrong_price'], 1)
+        self.assertEqual(sum(x['search_only'] for x in result['offers']), 1)
+        self.assertContains(page, 'Search for this product')
+        self.assertContains(page, 'No direct listing link supplied')
+        self.assertEqual(PriceHistory.objects.count(), 0)
+
+    def test_reject_provider_wrong_market_and_unconfirmed_linkless_results(self):
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {
+                'searchParameters': {'gl': 'us'}, 'shopping': [self.listing]}
+            page = self.client.post(self.url, {'q': 'Foxtale', 'market': 'in'})
+            self.assertContains(page, 'returned the wrong country')
+            post.return_value.json.return_value = {
+                'shopping': [{**self.listing, 'link': None}]}
+            page = self.client.post(self.url, {'q': 'Foxtale', 'market': 'in'})
+            self.assertEqual(page.context['result']['offers'], [])
+            self.assertEqual(page.context['result']['diagnostics']['missing_link'], 1)
+
     def test_empty_search_has_fallback(self):
         with patch('apps.products.price_fetcher.requests.post') as post:
             post.return_value.json.return_value = {'shopping': []}
             response = self.client.post(self.url, {'q': 'Cetaphil', 'market': 'in'})
-            self.assertContains(response, 'No relevant listings')
+            self.assertContains(response, 'No usable shopping listings')
             self.assertContains(response, 'Open Google Shopping')
 
     def test_source_backed_catalog_and_indian_brand_filter(self):
         call_command('load_products', verbosity=0)
-        self.assertEqual(Product.objects.count(), 45)
-        self.assertEqual(Product.objects.exclude(ingredient_source_url='').count(), 10)
+        self.assertEqual(Product.objects.count(), 68)
+        self.assertEqual(Product.objects.exclude(ingredient_source_url='').count(), 35)
         product = Product.objects.get(brand='Minimalist', name='Hyaluronic Acid 2% Face Serum')
         self.assertIsNone(product.price)
         self.assertIsNone(product.rank)
@@ -226,7 +276,7 @@ class DiscoveryTests(TestCase):
         self.assertContains(page, product.ingredient_source_url)
         self.assertContains(page, 'Broader retailer search')
         page = self.client.get(reverse('products:list'), {'indian_brands': '1'})
-        self.assertEqual(page.context['total'], 9)
+        self.assertEqual(page.context['total'], 29)
         page = self.client.get(reverse('products:list'), {'q': 'minimalist salicylic acid'})
         self.assertContains(page, 'Salicylic Acid 2% Face Serum')
         self.assertEqual(page.context['total'], 1)
@@ -240,3 +290,20 @@ class DiscoveryTests(TestCase):
 
     def test_apostrophe_brand_matching(self):
         self.assertTrue(match_product('Reequil Sunscreen SPF 50', "Re'equil", 'Sunscreen SPF 50'))
+
+class CatalogValidationTests(TestCase):
+    def test_catalog_validates_without_importing(self):
+        call_command('validate_catalog', verbosity=0)
+        self.assertEqual(Product.objects.count(), 0)
+
+    def test_invalid_batch_rejected_without_import(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from io import StringIO
+        from django.core.management.base import CommandError
+        with TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / 'batch.csv'
+            csv_path.write_text('brand,product_name,ingredients,product_category\nBrand,Name,Water,serum\nBrand,Name,Water,serum\n', encoding='utf-8')
+            with self.assertRaises(CommandError):
+                call_command('validate_catalog', csv=str(csv_path), require_source=True, stderr=StringIO())
+        self.assertEqual(Product.objects.count(), 0)
