@@ -1,3 +1,4 @@
+import re
 from django.db import models
 from django.utils.text import slugify
 
@@ -29,6 +30,8 @@ class Product(models.Model):
     rank = models.FloatField(null=True, blank=True, help_text="Product rating (0-5)")
     ingredients = models.TextField(help_text="Comma-separated ingredient list")
     image_url = models.URLField(blank=True)
+    ingredient_source_url = models.URLField(max_length=1000, blank=True)
+    ingredient_checked_on = models.DateField(null=True, blank=True)
 
     # ✅ NEW: Direct purchase link (Amazon, Sephora, Nykaa, etc.)
     purchase_url = models.URLField(
@@ -76,7 +79,7 @@ class Product(models.Model):
 
     def get_ingredient_list(self):
         """Parse comma-separated ingredients into a clean list."""
-        return [i.strip() for i in self.ingredients.split(',') if i.strip()]
+        return [i.strip() for i in re.split(r'(?<!\d),|,(?!\d)', self.ingredients) if i.strip()]
 
     def get_skin_types(self):
         """Return list of compatible skin type names."""

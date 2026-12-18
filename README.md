@@ -53,7 +53,7 @@ python manage.py createsuperuser
 ### 4. Load sample data
 
 ```bash
-# Load the 35-product sample dataset
+# Load the 45-product seed catalog (35 legacy + 10 brand-sourced products)
 python manage.py load_products
 
 # Seed ingredient descriptions
@@ -80,7 +80,7 @@ ai_skincare_dupe_finder/
 ├── manage.py
 ├── requirements.txt
 ├── data/
-│   └── skincare_products.csv          # Sample dataset (35 products)
+│   └── skincare_products.csv          # Seed catalog (45 products)
 │
 ├── ai_skincare_dupe_finder/
 │   ├── settings.py                    # Django settings
@@ -364,3 +364,36 @@ Price refresh logs only counts of matched or rejected listings, including curren
 title and unsupported-link failures. This helps diagnose empty provider responses
 without logging API keys or raw URLs. Google Shopping listing links and additional
 known Indian retailers are supported. No arbitrary redirects are resolved.
+
+### India-first discovery and expanded ingredient catalog (2.1)
+
+- Browse puts selected Indian-origin skincare brands first for India. The
+  **Indian brands** filter is distinct from **Made in India**, which requires
+  separately confirmed product manufacturing origin.
+- Discover products at `/discover-products/`. Search for any Indian or
+  international brand or product name (including those not in the seed CSV).
+  Brand shortcuts prefill the search; only the explicit **Search retailers**
+  button sends a request to the shopping provider.
+- Results show retailer-reported titles, prices in the selected market, source
+  links, availability if known, and retrieval time. Results are relevant
+  shopping listings, **not equivalent SKUs or verified ingredient matches**.
+  External Google Shopping search is available even when the API returns no
+  usable listings.
+- Discovery responses are cached for six hours, with a default limit of 30
+  uncached requests per UTC day (`DISCOVERY_DAILY_LIMIT`). This is per cache,
+  not an account-wide provider quota; the default single-worker Render service
+  has a process-local cache. Use shared cache and provider-level quotas before
+  scaling or allowing high public traffic.
+- The seed catalog includes 10 additional products with full ingredient
+  declarations sourced from brand product pages. New products have no invented
+  prices, ratings, or skin-type suitability flags. Source URL and review date
+  are displayed on detail pages and exposed by the detail API; the original 35
+  entries remain labeled as unsourced legacy catalog data. Brand formulas can
+  differ by market, size, or batch, so check packaging. No claim of exhaustive
+  coverage or clinical equivalence is made.
+- To add more reviewed formulas, include the optional CSV columns
+  `ingredient_source_url` (HTTPS), `ingredient_checked_on` (YYYY-MM-DD), and
+  `made_in_india` (yes/no when confirmed). Use actual full ingredient labels,
+  not the synthetic product generator. Import without `--clear` and rebuild
+  the similarity cache; this preserves existing products and price history.
+  A non-destructive migration adds the provenance fields.

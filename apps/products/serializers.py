@@ -21,7 +21,7 @@ class ProductDetailSerializer(ProductSerializer):
     ingredient_list = serializers.SerializerMethodField()
 
     class Meta(ProductSerializer.Meta):
-        fields = ProductSerializer.Meta.fields + ['ingredients', 'ingredient_list']
+        fields = ProductSerializer.Meta.fields + ['ingredients', 'ingredient_list', 'ingredient_source_url', 'ingredient_checked_on']
 
     def get_ingredient_list(self, obj):
         return obj.get_ingredient_list()

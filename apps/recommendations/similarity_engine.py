@@ -68,14 +68,14 @@ def tokenize_ingredients(ingredients_text: str) -> list[str]:
     text = re.sub(r'[\[\(]\s*[\d.]+\s*%?\s*[\]\)]', '', ingredients_text)
 
     # Split on commas
-    raw_tokens = [t.strip().lower() for t in text.split(',')]
+    raw_tokens = [t.strip().lower() for t in re.split(r'(?<!\d),|,(?!\d)', text)]
 
     tokens = []
     for token in raw_tokens:
         if not token:
             continue
         # Remove special chars except letters, numbers, spaces, hyphens
-        token = re.sub(r'[^a-z0-9 \-]', '', token).strip()
+        token = re.sub(r'[^a-z0-9 \-]', '', token.replace(',', '-')).strip()
         if not token:
             continue
         # Apply synonym map

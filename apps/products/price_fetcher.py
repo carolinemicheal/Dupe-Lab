@@ -17,7 +17,7 @@ REFRESH_COOLDOWN = 30 * 60
 class PriceLookupError(Exception):
     pass
 
-def fetch_prices_for_product(product, market='in'):
+def search_shopping(query, market='in'):
     if market not in MARKETS:
         raise PriceLookupError('Unsupported market.')
     api_key = settings.SERPER_API_KEY
@@ -27,7 +27,7 @@ def fetch_prices_for_product(product, market='in'):
         response = requests.post(
             SERPER_URL,
             headers={'X-API-KEY': api_key, 'Content-Type': 'application/json'},
-            json={'q': f'{product.brand} {product.name}', 'gl': market, 'hl': 'en', 'num': 10},
+            json={'q': query, 'gl': market, 'hl': 'en', 'num': 10},
             timeout=12,
         )
         response.raise_for_status()
@@ -35,10 +35,14 @@ def fetch_prices_for_product(product, market='in'):
         if not isinstance(data, dict) or not isinstance(data.get('shopping', []), list):
             raise ValueError('Unexpected shopping response')
     except (requests.RequestException, ValueError):
-        logger.warning('Shopping lookup failed for product %s, market %s', product.pk, market)
+        logger.warning('Shopping lookup failed for market %s', market)
         raise PriceLookupError('Price service unavailable. Please retry later.')
+    return data.get('shopping', [])
+
+def fetch_prices_for_product(product, market='in'):
+    items = search_shopping(f'{product.brand} {product.name}', market)
     diagnostics = {}
-    offers = parse_offers(data.get('shopping', []), product.brand, product.name, market, diagnostics)
+    offers = parse_offers(items, product.brand, product.name, market, diagnostics)
     logger.warning('Shopping result counts product=%s market=%s: %s', product.pk, market, diagnostics)
     cache.set(f'price-diagnostics:{product.pk}:{market}', diagnostics, timeout=REFRESH_COOLDOWN)
     return offers
