@@ -23,7 +23,7 @@ SKIN_TYPE_MAP = {
     'sensitive': 'skin_sensitive',
 }
 
-DEFAULT_CSV = Path(__file__).resolve().parents[5] / 'data' / 'skincare_products.csv'
+DEFAULT_CSV = Path(__file__).resolve().parents[4] / 'data' / 'skincare_products.csv'
 
 
 class Command(BaseCommand):
@@ -100,6 +100,7 @@ class Command(BaseCommand):
                     defaults = {
                         'category': category,
                         'price': price,
+                        'currency': (row.get('currency') or 'UNK').strip().upper(),
                         'rank': rank,
                         'ingredients': ingredients,
                         **skin_flags,

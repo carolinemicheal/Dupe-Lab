@@ -125,6 +125,10 @@ class SimilarityCache(models.Model):
             self.similarity_score >= threshold
             and self.product_b.price is not None
             and self.product_a.price is not None
+            and self.product_a.price > 0
+            and self.product_b.price > 0
+            and self.product_a.currency == self.product_b.currency
+            and self.product_a.currency != "UNK"
             and self.product_b.price < self.product_a.price
         )
 
@@ -134,7 +138,10 @@ class SimilarityCache(models.Model):
         Combined score weighing similarity + price advantage.
         Higher is better. Returns 0-100.
         """
-        if not self.product_a.price or not self.product_b.price:
+        if (not self.product_a.price or not self.product_b.price
+                or self.product_a.price <= 0 or self.product_b.price <= 0
+                or self.product_a.currency != self.product_b.currency
+                or self.product_a.currency == "UNK"):
             return self.similarity_score * 100
 
         price_ratio = float(self.product_b.price) / float(self.product_a.price)
@@ -147,12 +154,17 @@ class PriceHistory(models.Model):
     product    = models.ForeignKey(Product, related_name='price_history', on_delete=models.CASCADE)
     retailer   = models.CharField(max_length=100, default='nykaa')
     price      = models.DecimalField(max_digits=10, decimal_places=2)
-    url        = models.URLField(blank=True)
+    url        = models.URLField(max_length=2000, blank=True)
+    title      = models.CharField(max_length=500, blank=True)
+    market     = models.CharField(max_length=2, blank=True, default='')
+    currency   = models.CharField(max_length=5, blank=True, default='')
+    batch_id   = models.UUIDField(null=True, blank=True, db_index=True)
     fetched_at = models.DateTimeField(auto_now_add=True)
-    in_stock   = models.BooleanField(default=True)
+    in_stock   = models.BooleanField(null=True, blank=True, default=None)
 
     class Meta:
         ordering = ['-fetched_at']
+        indexes = [models.Index(fields=['product', 'market', '-fetched_at'], name='price_product_market_idx')]
 
     def __str__(self):
-        return f"{self.product.name} — ₹{self.price} at {self.retailer}"
+        return f"{self.product.name} — {self.currency or 'unknown'} {self.price} at {self.retailer}"

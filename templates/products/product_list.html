@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load price_tags %}
 {% block title %}Browse Products — Dupe Lab{% endblock %}
 
 {% block extra_head %}
@@ -77,34 +78,25 @@
       </select>
     </div>
 
-    <!-- INR Price Range -->
     <div class="mb-4">
-      <div class="flex items-center justify-between mb-2">
-        <span style="font-size:0.78rem;color:var(--ink-lt);">Price Range (INR)</span>
-        <span style="font-size:0.9rem;font-weight:500;color:var(--sage-dk);">
-          ₹<span id="min-display">{{ min_price|default:"0" }}</span> — ₹<span id="max-display">{{ max_price|default:"5000" }}</span>
-        </span>
+      <p style="font-size:0.8rem;color:var(--ink-lt);margin-bottom:8px;">Catalog reference prices (not live); open any product to check retailer listings.</p>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <label style="font-size:0.78rem;">Currency
+          <select name="currency" class="search-input" style="margin-top:4px;">
+            <option value="" {% if not catalog_currency %}selected{% endif %}>All currencies</option>
+            <option value="INR" {% if catalog_currency == 'INR' %}selected{% endif %}>INR</option>
+            <option value="USD" {% if catalog_currency == 'USD' %}selected{% endif %}>USD</option>
+            <option value="CAD" {% if catalog_currency == 'CAD' %}selected{% endif %}>CAD</option>
+          </select>
+        </label>
+        <label style="font-size:0.78rem;">Minimum price
+          <input type="number" name="min_price" min="0" step="0.01" value="{{ min_price }}" class="search-input" style="margin-top:4px;" placeholder="No minimum">
+        </label>
+        <label style="font-size:0.78rem;">Maximum price
+          <input type="number" name="max_price" min="0" step="0.01" value="{{ max_price }}" class="search-input" style="margin-top:4px;" placeholder="No maximum">
+        </label>
       </div>
-      <div class="grid grid-cols-2 gap-4">
-        <div>
-          <label style="font-size:0.72rem;color:var(--ink-lt);display:block;margin-bottom:4px;">Min ₹</label>
-          <input type="range" name="min_price" id="min-slider" min="0" max="5000" step="50"
-                 value="{{ min_price|default:'0' }}" class="price-range-track" oninput="updatePriceDisplay()">
-        </div>
-        <div>
-          <label style="font-size:0.72rem;color:var(--ink-lt);display:block;margin-bottom:4px;">Max ₹</label>
-          <input type="range" name="max_price" id="max-slider" min="0" max="5000" step="50"
-                 value="{{ max_price|default:'5000' }}" class="price-range-track" oninput="updatePriceDisplay()">
-        </div>
-      </div>
-      <div class="flex gap-2 mt-3 flex-wrap">
-        <span style="font-size:0.72rem;color:var(--ink-lt);padding-top:3px;">Quick:</span>
-        <button type="button" class="filter-chip" onclick="setPrice(0,300)">Under ₹300</button>
-        <button type="button" class="filter-chip" onclick="setPrice(0,500)">Under ₹500</button>
-        <button type="button" class="filter-chip" onclick="setPrice(300,999)">₹300–999</button>
-        <button type="button" class="filter-chip" onclick="setPrice(1000,2000)">₹1000–2000</button>
-        <button type="button" class="filter-chip" onclick="setPrice(2000,5000)">Luxury ₹2000+</button>
-      </div>
+      <p style="font-size:0.72rem;color:var(--ink-lt);margin-top:5px;">Price ranges and price sorting use one currency (USD if none is selected).</p>
     </div>
 
     <!-- Special filters -->
@@ -124,7 +116,7 @@
 
     <div class="flex items-center gap-3 flex-wrap">
       <button type="submit" class="btn-primary">Search</button>
-      {% if query or category or skin_type or made_in_india or is_ayurvedic or min_price or max_price %}
+      {% if query or category or skin_type or made_in_india or is_ayurvedic or min_price or max_price or catalog_currency %}
       <a href="{% url 'products:list' %}" class="btn-outline">Clear all</a>
       {% endif %}
       <div class="ml-auto flex items-center gap-2">
@@ -138,7 +130,7 @@
   </form>
 
   <!-- Active filter pills -->
-  {% if query or category or skin_type or made_in_india or is_ayurvedic or min_price or max_price %}
+  {% if query or category or skin_type or made_in_india or is_ayurvedic or min_price or max_price or catalog_currency %}
   <div class="flex flex-wrap gap-2 mb-5">
     <span style="font-size:0.78rem;color:var(--ink-lt);padding-top:2px;">Active filters:</span>
     {% if query %}<span class="pill pill-sage">Search: {{ query }}</span>{% endif %}
@@ -146,7 +138,7 @@
     {% if skin_type %}<span class="pill pill-mist">{{ skin_type|capfirst }} skin</span>{% endif %}
     {% if made_in_india %}<span class="pill pill-gold">🇮🇳 Made in India</span>{% endif %}
     {% if is_ayurvedic %}<span class="pill pill-sage">🌿 Ayurvedic</span>{% endif %}
-    {% if min_price or max_price %}<span class="pill pill-mist">₹{{ min_price|default:"0" }} – ₹{{ max_price|default:"5000" }}</span>{% endif %}
+    {% if min_price or max_price %}<span class="pill pill-mist">{{ catalog_currency }} {{ min_price|default:"0" }} – {{ max_price|default:"No maximum" }}</span>{% endif %}
   </div>
   {% endif %}
 
@@ -188,7 +180,7 @@
 
         <div class="flex items-center justify-between mt-auto pt-3" style="border-top:1px solid #f0ebe3;">
           <span class="price-inr">
-            {% if product.price %}{% if product.currency == 'INR' %}₹{% else %}${% endif %}{{ product.price|floatformat:0 }}{% else %}—{% endif %}
+            {% if product.price %}{{ product.price|money:product.currency }}{% else %}—{% endif %}
           </span>
           <div class="flex gap-2 flex-wrap">
             <a href="{% url 'products:detail' product.slug %}" class="btn-outline" style="padding:6px 12px;font-size:0.75rem;">Details</a>
@@ -227,24 +219,10 @@
 {% block extra_js %}
 <script>
   initAutocomplete(document.getElementById('list-search'), document.getElementById('list-results'));
-  function updatePriceDisplay() {
-    const min = document.getElementById('min-slider').value;
-    const max = document.getElementById('max-slider').value;
-    document.getElementById('min-display').textContent = min;
-    document.getElementById('max-display').textContent = max;
-    document.getElementById('min-slider').style.setProperty('--pct', (min/5000*100)+'%');
-    document.getElementById('max-slider').style.setProperty('--pct', (max/5000*100)+'%');
-  }
-  function setPrice(min, max) {
-    document.getElementById('min-slider').value = min;
-    document.getElementById('max-slider').value = max;
-    updatePriceDisplay();
-    document.getElementById('filter-form').submit();
-  }
   function setSort(val) {
     document.getElementById('sort-input').value = val;
     document.getElementById('filter-form').submit();
   }
-  updatePriceDisplay();
+
 </script>
 {% endblock %}

@@ -234,7 +234,7 @@ def find_cheaper_dupes(
 
     dupes = [
         c for c in candidates
-        if c['product'].price and c['product'].price < query_product.price
+        if c['is_budget_dupe']
     ]
 
     dupes.sort(key=lambda x: x['dupe_score'], reverse=True)
@@ -253,13 +253,20 @@ def _is_budget_dupe(query_product, candidate_product, similarity_score: float) -
         and query_product is not None
         and candidate_product.price is not None
         and query_product.price is not None
+        and query_product.price > 0
+        and candidate_product.price > 0
+        and candidate_product.currency == query_product.currency
+        and candidate_product.currency != "UNK"
         and candidate_product.price < query_product.price
     )
 
 
 def _compute_dupe_score(query_product, candidate_product, similarity_score: float) -> float:
     """Combined score: 70% similarity + 30% price advantage."""
-    if not query_product or not query_product.price or not candidate_product.price:
+    if (not query_product or not query_product.price or not candidate_product.price
+            or query_product.price <= 0 or candidate_product.price <= 0
+            or query_product.currency != candidate_product.currency
+            or query_product.currency == "UNK"):
         return round(similarity_score * 100, 1)
     price_ratio = float(candidate_product.price) / float(query_product.price)
     price_advantage = max(0.0, 1.0 - price_ratio)

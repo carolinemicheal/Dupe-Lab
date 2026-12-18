@@ -123,6 +123,7 @@ def api_get_similar_products(request):
                 'name': r['product'].name,
                 'brand': r['product'].brand,
                 'price': float(r['product'].price) if r['product'].price else None,
+                'currency': r['product'].currency,
                 'rank': float(r['product'].rank) if r['product'].rank else None,
                 'slug': r['product'].slug,
                 'similarity_score': round(r['similarity_score'] * 100, 1),
@@ -166,6 +167,7 @@ def api_get_cheaper_dupes(request):
             'name': product.name,
             'brand': product.brand,
             'price': float(product.price) if product.price else None,
+            'currency': product.currency,
         },
         'dupes': [
             {
@@ -173,6 +175,7 @@ def api_get_cheaper_dupes(request):
                 'name': r['product'].name,
                 'brand': r['product'].brand,
                 'price': float(r['product'].price) if r['product'].price else None,
+                'currency': r['product'].currency,
                 'similarity_score': round(r['similarity_score'] * 100, 1),
                 'dupe_score': r['dupe_score'],
                 'savings': (

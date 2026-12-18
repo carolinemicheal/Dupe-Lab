@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load price_tags %}
 {% block title %}{{ ingredient.name }} — Dupe Lab{% endblock %}
 
 {% block content %}
@@ -59,7 +60,7 @@
             <div style="border-bottom:1px solid #f5f1eb;padding-bottom:10px;">
               <div style="font-size:0.7rem;color:var(--sage);text-transform:uppercase;letter-spacing:0.06em;">{{ p.brand }}</div>
               <div style="font-size:0.83rem;font-weight:500;">{{ p.name }}</div>
-              {% if p.price %}<div style="font-size:0.78rem;color:var(--sage-dk);">${{ p.price }}</div>{% endif %}
+              {% if p.price %}<div style="font-size:0.78rem;color:var(--sage-dk);">{{ p.price|money:p.currency }}</div>{% endif %}
             </div>
           </a>
           {% endfor %}
