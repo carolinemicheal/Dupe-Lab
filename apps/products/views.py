@@ -8,11 +8,12 @@ from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from apps.ingredients.safety import check_ingredient_safety
-from .models import Product, SimilarityCache, PriceHistory
+from .models import Product, SimilarityCache, PriceHistory, PriceRefreshState
 from .serializers import ProductSerializer, ProductDetailSerializer
 from .price_fetcher import get_price_snapshot, refresh_product_prices, PriceLookupError, PRICE_TTL
 from .price_matching import MARKETS, safe_offer_url
 from .discovery import INDIAN_BRANDS, GLOBAL_BRANDS, discover, shopping_fallback
+from .live_comparison import listing_package
 
 
 def home(request):
@@ -47,6 +48,7 @@ def product_list(request):
     is_ayurvedic = request.GET.get('is_ayurvedic', '')
     indian_brands_only = request.GET.get('indian_brands', '')
     sort         = request.GET.get('sort', '')
+    priced_only = request.GET.get('priced_only', '')
     # A shopping market controls retailer prices, not the catalog's reference currency.
     # Keep old currency-filter URLs working while changing their meaning to market.
     legacy_market = {'INR': 'in', 'USD': 'us', 'CAD': 'ca'}
@@ -63,10 +65,24 @@ def product_list(request):
         currency=currency,
     ).exclude(in_stock=False).order_by('price', 'pk')
 
+    last_attempt = PriceRefreshState.objects.filter(product_id=OuterRef('pk'), market=market)
+    all_history = PriceHistory.objects.filter(product_id=OuterRef('pk'), market=market,
+        currency=currency, batch_id__isnull=False).order_by('-fetched_at', '-pk')
+    last_quotes = PriceHistory.objects.filter(
+        product_id=OuterRef('pk'), batch_id=OuterRef('last_listing_batch'),
+        market=market, currency=currency,
+    ).exclude(in_stock=False).order_by('price', 'pk')
     products = Product.objects.annotate(
+        last_listing_batch=Subquery(all_history.values('batch_id')[:1]),
+        last_attempt_status=Subquery(last_attempt.values('status')[:1]),
+        last_attempt_at=Subquery(last_attempt.values('attempted_at')[:1]),
+        last_listing_at=Subquery(all_history.values('fetched_at')[:1]),
         offer_batch=Subquery(latest.values('batch_id')[:1]),
         market_checked_at=Subquery(latest.values('fetched_at')[:1]),
-    ).annotate(market_price=Subquery(quotes.values('price')[:1]))
+    ).annotate(market_price=Subquery(quotes.values('price')[:1]),
+               market_retailer=Subquery(quotes.values('retailer')[:1]),
+               last_listing_price=Subquery(last_quotes.values('price')[:1]),
+               last_listing_retailer=Subquery(last_quotes.values('retailer')[:1]))
 
     if query:
         # Support combined brand + product searches (e.g. Cetaphil cleanser).
@@ -95,6 +111,9 @@ def product_list(request):
     if is_ayurvedic:
         products = products.filter(is_ayurvedic=True)
 
+    if priced_only:
+        products = products.filter(market_price__isnull=False)
+
     if sort == 'price_asc':
         products = products.order_by(F('market_price').asc(nulls_last=True), 'brand', 'name')
     elif sort == 'price_desc':
@@ -110,6 +129,7 @@ def product_list(request):
         serializer = ProductSerializer(products[:20], many=True)
         return JsonResponse({'products': serializer.data, 'count': products.count()})
 
+    priced_count = products.filter(market_price__isnull=False).count()
     page = Paginator(products, 60).get_page(request.GET.get('page'))
     params = request.GET.copy()
     params.pop('page', None)
@@ -131,6 +151,8 @@ def product_list(request):
         'sort': sort,
         'categories': Product.CATEGORY_CHOICES,
         'total': page.paginator.count,
+        'priced_count': priced_count,
+        'priced_only': priced_only,
     })
 
 
@@ -193,6 +215,8 @@ def product_detail(request, slug):
     if market not in MARKETS:
         market = 'in'
     price_snapshot = get_price_snapshot(product, market)
+    for offer in price_snapshot['offers']:
+        offer.package = listing_package(offer)
     ingredients   = product.get_ingredient_list()
 
     # ── Similar products ──────────────────────────────────────
@@ -328,9 +352,13 @@ def refresh_price(request, product_id):
 
 
 def serialize_offer(offer):
+    package = listing_package(offer)
     return {'retailer': offer.retailer, 'price': str(offer.price),
             'currency': offer.currency, 'title': offer.title, 'url': offer.url,
-            'in_stock': offer.in_stock}
+            'in_stock': offer.in_stock,
+            'package_size': str(package['amount']) if package else None,
+            'package_unit': package['unit'] if package else None,
+            'price_per_100': str(package['per100']) if package else None}
 
 @require_GET
 def api_product_prices(request, product_id):

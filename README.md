@@ -316,8 +316,9 @@ persistent disk) is necessary for listings and other data to survive restarts.
 
 - The latest batch of listings is shown, sorted by listed price; historic rows are retained.
 - Results older than 24 hours are marked stale. Recently checked products reuse their
-  snapshot for 30 minutes; unsuccessful lookups also have a local cache cooldown.
-  For multiple workers, use a shared cache backend and production rate limiting.
+  snapshot for 30 minutes; unsuccessful lookups also have a cooldown. Version 2.3 stores cooldowns and
+  outbound shopping request counts in the database; persistent shared storage is
+  required to retain these across restarts and workers.
 - Country and currency are stored per snapshot; older rows without reliable metadata
   are preserved but excluded from live comparisons. Foreign-currency results,
   obvious multipacks and incompatible listed strengths/sizes are rejected.
@@ -328,15 +329,15 @@ persistent disk) is necessary for listings and other data to survive restarts.
   (INR, USD, CAD); omission marks the currency unknown. No exchange rates are assumed.
 - Similarity is displayed as a percentage consistently. Budget dupes use same-currency
   catalog reference prices and the existing 75% similarity threshold. Live retailer
-  listings are deliberately separate: comparing pack sizes/unit prices and
-  re-ranking dupes using equivalent current retail offers are future enhancements.
+  listings are deliberately separate. Version 2.3 adds a separate local unit-price
+  comparison and live savings ranking.
 - The conservative match may omit legitimate offers. Exact SKU/EAN and size
   metadata should be added to the catalog for greater reliability.
 
 To refresh stale products in a country from an authorized terminal:
 
 ```bash
-python manage.py refresh_prices --market in --limit 35
+python manage.py refresh_prices --market in --limit 10
 ```
 
 This consumes provider query credits, so schedule only when needed. The read-only
@@ -423,3 +424,40 @@ known Indian retailers are supported. No arbitrary redirects are resolved.
   The catalog is not exhaustive; only documented formulas should be added to
   ingredient comparisons. Shopping discovery does not automatically create
   catalog entries.
+
+### Pricing-first update (2.3)
+
+- **No automatic refresh is started on deploy.** The owner can manually check
+  individual products as before, or select products in Django Admin → Products
+  and choose **Check India prices (up to 3 selected products; uses API requests)**.
+  The action skips recent checks and rotates products without a recent attempt.
+  A terminal operator can use `python manage.py refresh_prices --market in --limit 10`.
+- The request budget is stored in the database: `SERPER_DAILY_REQUEST_LIMIT`
+  defaults to 30 total outbound shopping requests per UTC day, including discovery
+  and individual product checks. `PRICE_BATCH_DAILY_LIMIT` defaults to 10 of
+  those requests from batches. Failed provider requests are counted; the provider
+  may charge multiple credits per request. These are request caps, **not**
+  financial or account-wide provider limits. Use persistent shared PostgreSQL
+  (or persistent storage for one SQLite service); database resets also reset
+  the counts. Admin displays read-only request and attempt records.
+- To opt in later, set `AUTO_PRICE_REFRESH_ENABLED=True` and separately configure
+  a scheduled job to run `python manage.py refresh_prices --market in --limit 10 --scheduled`.
+  A scheduled command does nothing when the flag is false. No scheduler, paid
+  cron service, deployment hook or background process is created by this release.
+  Ensure the scheduled job shares the web app's database. The default is off.
+- Product cards show the current market's lowest listed amount, retailer and
+  coverage count; a **Recent prices only** filter excludes unpriced items. Older
+  prices, failed checks and no reliable matches are labeled. Never convert
+  currencies or fill missing prices with estimated prices.
+- Individual listings with a single explicit numeric g/ml package size include
+  price per 100 g/ml. For live dupe savings, only compare fresh matching listings
+  (24h), the same market/currency and product category, the configured
+  ingredient similarity threshold, and identical units (g vs g or ml vs ml).
+  Normalize to per 100 g/ml even if package quantities differ. No comparison
+  from missing/ambiguous sizes, multipacks, out-of-stock results, or catalog
+  references. Stock and checkout price still need retailer verification.
+  View `/recommendations/api/get-cheaper-dupes/?product_id=ID&market=in` for
+  the live price comparison; omitting market preserves the older catalog API.
+- The new database migration adds only request counters and attempt tracking;
+  it does not delete existing products or history. Product images and further
+  catalog expansion are deliberately deferred while pricing is prioritized.

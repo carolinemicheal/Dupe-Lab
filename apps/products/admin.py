@@ -1,7 +1,7 @@
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.utils.html import format_html
 from django.urls import reverse
-from .models import Product, SimilarityCache
+from .models import Product, SimilarityCache, ShoppingRequestDay, PriceRefreshState
 
 
 @admin.register(Product)
@@ -143,7 +143,22 @@ class ProductAdmin(admin.ModelAdmin):
         return format_html('<span style="color:#9ca3af">—</span>')
     purchase_link_display.short_description = 'Purchase Link'
 
-    actions = ['rebuild_similarity_cache', 'fetch_purchase_urls_for_selected']
+    actions = ['refresh_selected_india_prices', 'rebuild_similarity_cache', 'fetch_purchase_urls_for_selected']
+
+    @admin.action(permissions=['change'], description='Check India prices (up to 3 selected products; uses API requests)')
+    def refresh_selected_india_prices(self, request, queryset):
+        from .price_fetcher import refresh_price_batch, PriceLookupError
+        try:
+            result = refresh_price_batch(limit=3, market='in', queryset=queryset)
+        except PriceLookupError as exc:
+            self.message_user(request, str(exc), level=messages.WARNING)
+            return
+        self.message_user(request,
+            f"Updated {result['updated']}; no reliable matches {result['no_matches']}; "
+            f"skipped {result['skipped']}; remaining eligible {result['remaining']}.")
+        if result['error']:
+            self.message_user(request, result['error'], level=messages.WARNING)
+
 
     def rebuild_similarity_cache(self, request, queryset):
         from apps.recommendations.similarity_engine import SimilarityEngine
@@ -190,3 +205,27 @@ class SimilarityCacheAdmin(admin.ModelAdmin):
     list_filter = ['computed_at']
     search_fields = ['product_a__name', 'product_b__name']
     readonly_fields = ['computed_at']
+
+class ReadOnlyPriceAdmin(admin.ModelAdmin):
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(ShoppingRequestDay)
+class ShoppingRequestDayAdmin(ReadOnlyPriceAdmin):
+    list_display = ['day', 'requests', 'batch_requests']
+    ordering = ['-day']
+
+
+@admin.register(PriceRefreshState)
+class PriceRefreshStateAdmin(ReadOnlyPriceAdmin):
+    list_display = ['product', 'market', 'attempted_at', 'status']
+    list_filter = ['market', 'status']
+    search_fields = ['product__brand', 'product__name']
+    ordering = ['-attempted_at']

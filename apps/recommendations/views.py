@@ -1,10 +1,13 @@
 import logging
+from decimal import Decimal
 from django.shortcuts import render, get_object_or_404
 from django.http import JsonResponse
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from apps.products.models import Product, SimilarityCache
 from .similarity_engine import SimilarityEngine
+from apps.products.live_comparison import current_listings, live_budget_dupes
+from apps.products.price_matching import MARKETS
 
 logger = logging.getLogger(__name__)
 
@@ -53,35 +56,43 @@ def dupe_finder(request, slug):
     product = get_object_or_404(Product, slug=slug)
     skin_type = request.GET.get('skin_type', '')
 
+    market = request.GET.get('market', 'in')
+    if market not in MARKETS:
+        market = 'in'
+    if skin_type not in {'dry', 'oily', 'normal', 'combination', 'sensitive'}:
+        skin_type = ''
+
+    # Include all candidates in market-based ranking, not just the top results
+    # ranked on obsolete catalog reference prices.
     try:
         engine = get_engine()
-        similar = engine.get_similar(product.pk, top_n=12, skin_type=skin_type or None)
+        candidates = engine.get_similar(product.pk, top_n=Product.objects.count(), skin_type=skin_type or None)
         dupes = engine.get_dupes(product.pk, top_n=5)
     except Exception as e:
         logger.warning("Similarity engine error: %s", e)
-        # Fall back to cached DB results
-        similar_cache = (
-            SimilarityCache.objects
-            .filter(product_a=product)
-            .select_related('product_b')
-            .order_by('-similarity_score')[:12]
-        )
-        similar = [
-            {
-                'product': sc.product_b,
-                'similarity_score': sc.similarity_score,
-                'is_budget_dupe': sc.is_budget_dupe,
-                'dupe_score': sc.dupe_score,
-            }
-            for sc in similar_cache
-        ]
-        dupes = [s for s in similar if s['is_budget_dupe']]
+        similar_cache = SimilarityCache.objects.filter(product_a=product).select_related('product_b').order_by('-similarity_score')
+        if skin_type:
+            similar_cache = similar_cache.filter(**{f'product_b__skin_{skin_type}': True})
+        candidates = [{
+            'product': sc.product_b, 'similarity_score': sc.similarity_score,
+            'is_budget_dupe': sc.is_budget_dupe, 'dupe_score': sc.dupe_score,
+        } for sc in similar_cache]
+        dupes = [r for r in candidates if r['is_budget_dupe']][:5]
+    similar = candidates[:12]
+    eligible = [r for r in candidates if r['product'].category == product.category]
+    listing_products = {r['product'].pk:r['product'] for r in [*eligible, *similar]}
+    listings = current_listings([product, *listing_products.values()], market)
+    live_dupes = live_budget_dupes(product, eligible, market, listings)[:5]
+    for r in similar:
+        offers = listings.get(r['product'].pk, [])
+        r['local_offer'] = offers[0] if offers else None
+    source_offers = listings.get(product.pk, [])
 
     return render(request, 'recommendations/dupe_finder.html', {
-        'product': product,
-        'similar': similar,
-        'dupes': dupes,
-        'skin_type': skin_type,
+        'product': product, 'similar': similar, 'dupes': dupes,
+        'live_dupes': live_dupes, 'source_offer': source_offers[0] if source_offers else None,
+        'skin_type': skin_type, 'market': market, 'markets': MARKETS,
+        'market_info': MARKETS[market],
     })
 
 
@@ -153,6 +164,23 @@ def api_get_cheaper_dupes(request):
         return Response({'error': 'product_id must be an integer'}, status=400)
 
     product = get_object_or_404(Product, pk=product_id)
+    market = request.GET.get('market')
+    if market is not None:
+        if market not in MARKETS:
+            return Response({'error': 'Unsupported market'}, status=400)
+        try:
+            candidates = get_engine().get_similar(product.pk, top_n=Product.objects.count())
+        except Exception:
+            candidates = [{'product': sc.product_b, 'similarity_score': sc.similarity_score}
+                          for sc in SimilarityCache.objects.filter(product_a=product).select_related('product_b')]
+        rows = live_budget_dupes(product, candidates, market)[:5]
+        return Response({'market': market, 'currency': MARKETS[market]['currency'],
+                         'price_basis': 'recent listing price per 100 g or ml',
+                         'product_id': product.pk,
+                         'dupes': [{**{k: str(v) if isinstance(v, Decimal) else v
+                                        for k, v in row.items() if k != 'product'},
+                                    'id': row['product'].pk, 'name': row['product'].name,
+                                    'brand': row['product'].brand} for row in rows]})
 
     try:
         engine = get_engine()

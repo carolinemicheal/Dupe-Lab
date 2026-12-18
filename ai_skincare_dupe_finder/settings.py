@@ -34,6 +34,11 @@ DEBUG = config(
 
 SERPER_API_KEY = config("SERPER_API_KEY", default="")
 DISCOVERY_DAILY_LIMIT = config("DISCOVERY_DAILY_LIMIT", default=30, cast=int)
+# These are counts of outbound shopping requests, not provider credits.
+SERPER_DAILY_REQUEST_LIMIT = config("SERPER_DAILY_REQUEST_LIMIT", default=30, cast=int)
+PRICE_BATCH_DAILY_LIMIT = config("PRICE_BATCH_DAILY_LIMIT", default=10, cast=int)
+# No automatic external requests until the owner explicitly opts in.
+AUTO_PRICE_REFRESH_ENABLED = config("AUTO_PRICE_REFRESH_ENABLED", default=False, cast=bool)
 
 RENDER_HOSTNAME = os.getenv("RENDER_EXTERNAL_HOSTNAME")
 RAILWAY_HOSTNAME = os.getenv("RAILWAY_PUBLIC_DOMAIN")

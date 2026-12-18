@@ -36,7 +36,10 @@ RETAILERS = {
     'jiomart.com': 'JioMart', 'medplusmart.com': 'MedPlus Mart',
 }
 STOP = {'and', 'the', 'for', 'with', 'of', 'in', 'a', 'an', 'by'}
-PACK = re.compile(r'\b(?:bundle|gift set|value set|combo|pack of \d+|\d+\s*pack|multipack|sample|tester|refill|duo|trio)\b', re.I)
+PACK = re.compile(
+    r'\b(?:bundle|gift set|value set|combo|(?:pack|set)\s+of|\d+[\s-]*pack|multipack|sample|tester|refill|duo|trio|mini|travel size)\b'
+    r'|\b\d+\s*[x×]\s*\d+|\b\d+(?:\.\d+)?\s*(?:ml|g)\s*[x×]\s*\d+'
+    r'|\b\d+\s*(?:pcs|pieces|ct|count)\b', re.I)
 SIZE = re.compile(r'(\d+(?:\.\d+)?)\s*(ml|milliliters?|g|grams?|fl\s*oz|oz|mg|kg|l)\b', re.I)
 STRENGTH = re.compile(r'\d+(?:\.\d+)?\s*%')
 

@@ -101,6 +101,10 @@
     <!-- Special filters -->
     <div class="flex flex-wrap items-center gap-3 mb-4">
       <span style="font-size:0.78rem;color:var(--ink-lt);">Filter by:</span>
+      <label class="filter-chip {% if priced_only %}active{% endif %}">
+        <input type="checkbox" name="priced_only" value="1" {% if priced_only %}checked{% endif %} style="display:none;" onchange="this.closest('form').submit()">
+        Recent prices only
+      </label>
       <label class="filter-chip {% if indian_brands_only %}active{% endif %}">
         <input type="checkbox" name="indian_brands" value="1" {% if indian_brands_only %}checked{% endif %} style="display:none;" onchange="this.closest('form').submit()">
         Indian brands
@@ -119,7 +123,7 @@
 
     <div class="flex items-center gap-3 flex-wrap">
       <button type="submit" class="btn-primary">Search</button>
-      {% if query or category or skin_type or made_in_india or indian_brands_only or is_ayurvedic or min_price or max_price or market != "in" %}
+      {% if query or category or skin_type or made_in_india or indian_brands_only or is_ayurvedic or min_price or max_price or priced_only or market != "in" %}
       <a href="{% url 'products:list' %}" class="btn-outline">Clear all</a>
       {% endif %}
       <div class="ml-auto flex items-center gap-2">
@@ -140,7 +144,7 @@
     <a href="{% url 'products:discover' %}?q={{ query|urlencode }}&market={{ market }}" class="btn-primary">Discover products &amp; prices →</a>
   </div>
   <!-- Active filter pills -->
-  {% if query or category or skin_type or made_in_india or indian_brands_only or is_ayurvedic or min_price or max_price or market != "in" %}
+  {% if query or category or skin_type or made_in_india or indian_brands_only or is_ayurvedic or min_price or max_price or priced_only or market != "in" %}
   <div class="flex flex-wrap gap-2 mb-5">
     <span style="font-size:0.78rem;color:var(--ink-lt);padding-top:2px;">Active filters:</span>
     {% if query %}<span class="pill pill-sage">Search: {{ query }}</span>{% endif %}
@@ -158,6 +162,7 @@
     <p style="font-size:0.85rem;color:var(--ink-lt);">
       {% if query %}Results for <strong style="color:var(--ink);">"{{ query }}"</strong> — {% endif %}
       <strong style="color:var(--ink);">{{ total }}</strong> product{{ total|pluralize }}
+      · {{ priced_count }} with recent {{ market_info.currency }} listings
     </p>
   </div>
 
@@ -195,15 +200,18 @@
           <div>
             {% if product.market_price is not None %}
               <div class="price-inr">{{ product.market_price|money:market_info.currency }}</div>
-              <div style="font-size:0.68rem;color:var(--ink-lt);">Lowest listed · {{ product.market_checked_at|date:"d M, H:i" }}</div>
+              <div style="font-size:0.68rem;color:var(--ink-lt);">Lowest listed · {{ product.market_retailer }} · {{ product.market_checked_at|date:"d M, H:i" }}</div>
+            {% elif product.last_listing_price is not None %}
+              <div style="font-size:0.95rem;color:var(--ink-lt);">{{ product.last_listing_price|money:market_info.currency }}</div>
+              <div style="font-size:0.68rem;color:var(--ink-lt);">Older listing (not current) · {{ product.last_listing_retailer }} · {{ product.last_listing_at|date:"d M, H:i" }}</div>
             {% else %}
-              <div style="font-size:0.82rem;color:var(--ink-lt);">Local price not checked</div>
+              <div style="font-size:0.82rem;color:var(--ink-lt);">{% if product.last_attempt_status == 'no_matches' %}No reliable retailer match{% elif product.last_attempt_status == 'error' %}Price lookup failed{% else %}Local price not checked{% endif %}</div>
             {% endif %}
             {% if product.price %}<div style="font-size:0.68rem;color:var(--ink-lt);">Catalog: {{ product.price|money:product.currency }} (not live)</div>{% endif %}
           </div>
           <div class="flex gap-2 flex-wrap">
             <a href="{% url 'products:detail' product.slug %}?market={{ market }}" class="btn-outline" style="padding:6px 12px;font-size:0.75rem;">Check prices</a>
-            <a href="{% url 'recommendations:dupe_finder' product.slug %}" class="btn-primary" style="padding:6px 12px;font-size:0.75rem;">Find Dupes</a>
+            <a href="{% url 'recommendations:dupe_finder' product.slug %}?market={{ market }}" class="btn-primary" style="padding:6px 12px;font-size:0.75rem;">Find Dupes</a>
             {% if product.purchase_url %}
             <a href="{{ product.purchase_url }}"
                target="_blank"
