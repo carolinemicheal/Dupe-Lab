@@ -39,6 +39,13 @@ class ListingMatchingTests(SimpleTestCase):
         self.assertEqual(safe_offer_url('https://google.com/url?q=http://127.0.0.1'), '')
         self.assertEqual(safe_offer_url('http://nykaa.com/'), '')
 
+    def test_google_shopping_routes_and_indian_retailers(self):
+        url = 'https://www.google.com/search?ibp=oshop&prds=pid:123&q=cream'
+        self.assertEqual(safe_offer_url(url),url)
+        self.assertEqual(safe_offer_url('https://www.google.com/search?ibp=oshop&url=https://evil.example'), '')
+        self.assertEqual(safe_offer_url('https://www.google.com/search?q=cream'), '')
+        self.assertEqual(safe_offer_url('https://www.1mg.com/product/cerave'), 'https://www.1mg.com/product/cerave')
+
 @override_settings(SERPER_API_KEY='test-api-key')
 class PriceFlowTests(TestCase):
     def setUp(self):
@@ -109,6 +116,49 @@ class PriceFlowTests(TestCase):
             page = self.client.get(reverse('recommendations:dupe_finder',args=[self.product.slug]))
             self.assertContains(page,'85.0%')
             self.assertContains(page,'USD 6.99')
+    def test_india_browse_keeps_usd_catalog_product(self):
+        self.product.brand = 'Cetaphil'
+        self.product.name = 'Gentle Skin Cleanser'
+        self.product.save()
+        for params in ['?q=cetaphil&currency=INR', '?q=cetaphil&market=in']:
+            page = self.client.get(reverse('products:list') + params)
+            self.assertEqual(page.context['total'], 1)
+            self.assertContains(page,'Gentle Skin Cleanser')
+            self.assertContains(page,'Local price not checked')
+            self.assertContains(page,'Catalog: USD 16.99 (not live)')
+            self.assertContains(page,'?market=in')
+
+    def test_price_filter_and_sort_use_current_market_only(self):
+        other = Product.objects.create(brand='Other', name='Lotion', ingredients='water', price=2, currency='USD')
+        unknown = Product.objects.create(brand='Unknown', name='Lotion', ingredients='water', price=3, currency='USD')
+        save_prices_to_history(self.product,[{**self.offer, 'price': Decimal('200')}],'in')
+        PriceHistory.objects.filter(product=self.product).update(fetched_at=timezone.now()-timedelta(days=2))
+        save_prices_to_history(self.product,[self.offer],'in')
+        save_prices_to_history(other,[{**self.offer,'price':Decimal('400')}],'in')
+        save_prices_to_history(other,[{**self.offer,'price':Decimal('99')}],'ca')
+        page = self.client.get(reverse('products:list')+'?market=in&sort=price_asc')
+        self.assertEqual([p.pk for p in page.context['products']],[other.pk,self.product.pk,unknown.pk])
+        self.assertContains(page,'INR 599.00')
+        self.assertContains(page,'INR 400.00')
+        page = self.client.get(reverse('products:list')+'?market=in&min_price=350&max_price=500')
+        self.assertEqual([p.pk for p in page.context['products']],[other.pk])
+        page = self.client.get(reverse('products:list')+'?market=ca&max_price=100')
+        self.assertEqual([p.pk for p in page.context['products']],[other.pk])
+        PriceHistory.objects.filter(product=other,market='in').update(fetched_at=timezone.now()-timedelta(days=2))
+        page = self.client.get(reverse('products:list')+'?market=in&max_price=500')
+        self.assertEqual(page.context['total'],0)
+
+    def test_no_match_diagnostic(self):
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {'shopping': [
+                {'title':'CeraVe Moisturizing Cream 100g', 'price':'₹599', 'link':'https://unapproved.example/product'},
+                {'title':'Other Brand Lotion','price':'₹99','link':'https://nykaa.com/item/123'},
+            ]}
+            result = self.client.post(self.refresh_url+'?market=in').json()
+        self.assertEqual(result['status'],'no_matches')
+        self.assertIn('1 product mismatch',result['message'])
+        self.assertIn('1 unsupported link',result['message'])
+
     def test_catalog_import(self):
         call_command('load_products', verbosity=0)
         product=Product.objects.get(brand='CeraVe',name='Moisturizing Cream')

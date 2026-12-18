@@ -37,7 +37,11 @@ def fetch_prices_for_product(product, market='in'):
     except (requests.RequestException, ValueError):
         logger.warning('Shopping lookup failed for product %s, market %s', product.pk, market)
         raise PriceLookupError('Price service unavailable. Please retry later.')
-    return parse_offers(data.get('shopping', []), product.brand, product.name, market)
+    diagnostics = {}
+    offers = parse_offers(data.get('shopping', []), product.brand, product.name, market, diagnostics)
+    logger.warning('Shopping result counts product=%s market=%s: %s', product.pk, market, diagnostics)
+    cache.set(f'price-diagnostics:{product.pk}:{market}', diagnostics, timeout=REFRESH_COOLDOWN)
+    return offers
 
 @transaction.atomic
 def save_prices_to_history(product, price_results, market='in'):

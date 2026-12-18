@@ -2,7 +2,7 @@
 import re
 import unicodedata
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 
 MARKETS = {
     'in': {'name': 'India', 'currency': 'INR', 'symbol': '₹'},
@@ -18,6 +18,11 @@ RETAILERS = {
     'amazon.com': 'Amazon US', 'sephora.com': 'Sephora',
     'ulta.com': 'Ulta', 'walmart.com': 'Walmart US', 'walmart.ca': 'Walmart Canada',
     'target.com': 'Target', 'theordinary.com': 'The Ordinary',
+    '1mg.com': 'Tata 1mg', 'netmeds.com': 'Netmeds', 'pharmeasy.in': 'PharmEasy',
+    'apollopharmacy.in': 'Apollo Pharmacy', 'firstcry.com': 'FirstCry',
+    'healthandglow.com': 'Health & Glow', 'cetaphil.in': 'Cetaphil India',
+    'bigbasket.com': 'BigBasket', 'blinkit.com': 'Blinkit', 'zepto.com': 'Zepto',
+    'jiomart.com': 'JioMart', 'medplusmart.com': 'MedPlus Mart',
 }
 STOP = {'and', 'the', 'for', 'with', 'of', 'in', 'a', 'an', 'by'}
 PACK = re.compile(r'\b(?:bundle|gift set|value set|combo|pack of \d+|\d+\s*pack|multipack|sample|tester|refill|duo|trio)\b', re.I)
@@ -94,9 +99,18 @@ def safe_offer_url(value):
             return ''
         if any(host == domain or host.endswith('.' + domain) for domain in RETAILERS):
             return value
-        # Shopping listing, not Google's general redirect endpoint.
-        if host in {'google.com', 'www.google.com', 'www.google.co.in', 'www.google.ca'} and parsed.path.startswith('/shopping/'):
-            return value
+        # Only Google product/shopping routes, never generic redirect endpoints.
+        google_hosts = {'google.com', 'www.google.com', 'google.co.in', 'www.google.co.in', 'google.ca', 'www.google.ca'}
+        if host in google_hosts:
+            params = parse_qs(parsed.query, max_num_fields=100)
+            if not {'url', 'adurl', 'redirect', 'redirect_uri', 'dest', 'destination', 'continue', 'next'} & set(params):
+                if parsed.path.startswith('/shopping/product/') or parsed.path.startswith('/shopping/'):
+                    return value
+                if parsed.path == '/search' and (
+                    'prds' in params or params.get('tbm') == ['shop']
+                    or params.get('udm') == ['28'] or 'oshop' in ''.join(params.get('ibp', []))
+                ):
+                    return value
     except (ValueError, TypeError):
         pass
     return ''
@@ -116,22 +130,34 @@ def availability(item):
         return False
     return None
 
-def parse_offers(items, brand, name, market):
+def parse_offers(items, brand, name, market, diagnostics=None):
     results = {}
+    counts = {'returned': len(items), 'title_mismatch': 0, 'currency_or_price': 0, 'unsupported_link': 0, 'out_of_stock': 0, 'malformed': 0}
     for item in items:
         if not isinstance(item, dict):
+            counts['malformed'] += 1
             continue
         title = str(item.get('title') or '')[:500]
-        url = safe_offer_url(item.get('link'))
+        if not match_product(title, brand, name):
+            counts['title_mismatch'] += 1
+            continue
         price = extract_price(item.get('price'), market)
-        if not url or price is None or not match_product(title, brand, name):
+        if price is None:
+            counts['currency_or_price'] += 1
+            continue
+        url = safe_offer_url(item.get('link'))
+        if not url:
+            counts['unsupported_link'] += 1
             continue
         retailer = identify_retailer(item.get('source'), url)
         stock = availability(item)
         if stock is False:
+            counts['out_of_stock'] += 1
             continue
         key = (retailer.casefold(), url, title.casefold())
         offer = dict(retailer=retailer, price=price, url=url, title=title, in_stock=stock)
         if key not in results or price < results[key]['price']:
             results[key] = offer
+    if diagnostics is not None:
+        diagnostics.update(counts, accepted=len(results))
     return sorted(results.values(), key=lambda x: (x['price'], x['retailer']))

@@ -52,7 +52,7 @@
 
   <div class="mb-8">
     <h1 style="font-size:2.2rem;font-weight:400;margin-bottom:6px;">Browse Products</h1>
-    <p style="color:var(--ink-lt);font-size:0.9rem;">Search Indian skincare brands — find dupes and save money.</p>
+    <p style="color:var(--ink-lt);font-size:0.9rem;">Search skincare products and compare retailer listings in your country.</p>
   </div>
 
   <form method="get" id="filter-form" class="card p-5 mb-5">
@@ -79,14 +79,13 @@
     </div>
 
     <div class="mb-4">
-      <p style="font-size:0.8rem;color:var(--ink-lt);margin-bottom:8px;">Catalog reference prices (not live); open any product to check retailer listings.</p>
+      <p style="font-size:0.8rem;color:var(--ink-lt);margin-bottom:8px;">Select your shopping country. Products remain searchable even when local prices have not been checked.</p>
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <label style="font-size:0.78rem;">Currency
-          <select name="currency" class="search-input" style="margin-top:4px;">
-            <option value="" {% if not catalog_currency %}selected{% endif %}>All currencies</option>
-            <option value="INR" {% if catalog_currency == 'INR' %}selected{% endif %}>INR</option>
-            <option value="USD" {% if catalog_currency == 'USD' %}selected{% endif %}>USD</option>
-            <option value="CAD" {% if catalog_currency == 'CAD' %}selected{% endif %}>CAD</option>
+        <label style="font-size:0.78rem;">Shopping country
+          <select name="market" class="search-input" style="margin-top:4px;">
+            {% for code, info in markets.items %}
+            <option value="{{ code }}" {% if market == code %}selected{% endif %}>{{ info.name }} · {{ info.currency }}</option>
+            {% endfor %}
           </select>
         </label>
         <label style="font-size:0.78rem;">Minimum price
@@ -96,7 +95,7 @@
           <input type="number" name="max_price" min="0" step="0.01" value="{{ max_price }}" class="search-input" style="margin-top:4px;" placeholder="No maximum">
         </label>
       </div>
-      <p style="font-size:0.72rem;color:var(--ink-lt);margin-top:5px;">Price ranges and price sorting use one currency (USD if none is selected).</p>
+      <p style="font-size:0.72rem;color:var(--ink-lt);margin-top:5px;">Price filters use retailer listings checked in the selected country in the past 24 hours. Unchecked products remain visible unless a price range is applied. Package sizes may vary.</p>
     </div>
 
     <!-- Special filters -->
@@ -116,7 +115,7 @@
 
     <div class="flex items-center gap-3 flex-wrap">
       <button type="submit" class="btn-primary">Search</button>
-      {% if query or category or skin_type or made_in_india or is_ayurvedic or min_price or max_price or catalog_currency %}
+      {% if query or category or skin_type or made_in_india or is_ayurvedic or min_price or max_price or market != "in" %}
       <a href="{% url 'products:list' %}" class="btn-outline">Clear all</a>
       {% endif %}
       <div class="ml-auto flex items-center gap-2">
@@ -130,15 +129,16 @@
   </form>
 
   <!-- Active filter pills -->
-  {% if query or category or skin_type or made_in_india or is_ayurvedic or min_price or max_price or catalog_currency %}
+  {% if query or category or skin_type or made_in_india or is_ayurvedic or min_price or max_price or market != "in" %}
   <div class="flex flex-wrap gap-2 mb-5">
     <span style="font-size:0.78rem;color:var(--ink-lt);padding-top:2px;">Active filters:</span>
     {% if query %}<span class="pill pill-sage">Search: {{ query }}</span>{% endif %}
+    <span class="pill pill-mist">{{ market_info.name }} · {{ market_info.currency }}</span>
     {% if category %}<span class="pill pill-mist">{{ category|capfirst }}</span>{% endif %}
     {% if skin_type %}<span class="pill pill-mist">{{ skin_type|capfirst }} skin</span>{% endif %}
     {% if made_in_india %}<span class="pill pill-gold">🇮🇳 Made in India</span>{% endif %}
     {% if is_ayurvedic %}<span class="pill pill-sage">🌿 Ayurvedic</span>{% endif %}
-    {% if min_price or max_price %}<span class="pill pill-mist">{{ catalog_currency }} {{ min_price|default:"0" }} – {{ max_price|default:"No maximum" }}</span>{% endif %}
+    {% if min_price or max_price %}<span class="pill pill-mist">{{ market_info.currency }} {{ min_price|default:"0" }} – {{ max_price|default:"No maximum" }}</span>{% endif %}
   </div>
   {% endif %}
 
@@ -179,11 +179,17 @@
         {% endif %}{% endwith %}
 
         <div class="flex items-center justify-between mt-auto pt-3" style="border-top:1px solid #f0ebe3;">
-          <span class="price-inr">
-            {% if product.price %}{{ product.price|money:product.currency }}{% else %}—{% endif %}
-          </span>
+          <div>
+            {% if product.market_price is not None %}
+              <div class="price-inr">{{ product.market_price|money:market_info.currency }}</div>
+              <div style="font-size:0.68rem;color:var(--ink-lt);">Lowest listed · {{ product.market_checked_at|date:"d M, H:i" }}</div>
+            {% else %}
+              <div style="font-size:0.82rem;color:var(--ink-lt);">Local price not checked</div>
+            {% endif %}
+            {% if product.price %}<div style="font-size:0.68rem;color:var(--ink-lt);">Catalog: {{ product.price|money:product.currency }} (not live)</div>{% endif %}
+          </div>
           <div class="flex gap-2 flex-wrap">
-            <a href="{% url 'products:detail' product.slug %}" class="btn-outline" style="padding:6px 12px;font-size:0.75rem;">Details</a>
+            <a href="{% url 'products:detail' product.slug %}?market={{ market }}" class="btn-outline" style="padding:6px 12px;font-size:0.75rem;">Check prices</a>
             <a href="{% url 'recommendations:dupe_finder' product.slug %}" class="btn-primary" style="padding:6px 12px;font-size:0.75rem;">Find Dupes</a>
             {% if product.purchase_url %}
             <a href="{{ product.purchase_url }}"
@@ -208,7 +214,7 @@
   <div class="card p-16 text-center">
     <div style="font-size:2.5rem;margin-bottom:12px;">🔍</div>
     <h3 style="font-size:1.3rem;font-weight:400;margin-bottom:8px;">No products found</h3>
-    <p style="color:var(--ink-lt);font-size:0.88rem;margin-bottom:20px;">Try adjusting the price range or clearing filters.</p>
+    <p style="color:var(--ink-lt);font-size:0.88rem;margin-bottom:20px;">{% if min_price or max_price %}No products have recently checked retailer listings in this price range. Clear the price range to browse all matching products.{% else %}Try another product name or clear your filters.{% endif %}</p>
     <a href="{% url 'products:list' %}" class="btn-primary">Clear all filters</a>
   </div>
   {% endif %}
