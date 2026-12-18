@@ -162,6 +162,8 @@ class PriceHistory(models.Model):
     market     = models.CharField(max_length=2, blank=True, default='')
     currency   = models.CharField(max_length=5, blank=True, default='')
     batch_id   = models.UUIDField(null=True, blank=True, db_index=True)
+    lookup_source = models.CharField(max_length=12, default='product',
+        choices=[('product', 'Dedicated product search'), ('discovery', 'Discovery title match')])
     fetched_at = models.DateTimeField(auto_now_add=True)
     in_stock   = models.BooleanField(null=True, blank=True, default=None)
 

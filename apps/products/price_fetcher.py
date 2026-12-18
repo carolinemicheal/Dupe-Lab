@@ -93,28 +93,42 @@ def fetch_prices_for_product(product, market='in', *, batch=False):
     return offers
 
 @transaction.atomic
-def save_prices_to_history(product, price_results, market='in'):
+def save_prices_to_history(product, price_results, market='in', *, lookup_source='product', retrieved_at=None):
     from .models import PriceHistory
     batch_id = uuid.uuid4()
-    return PriceHistory.objects.bulk_create([
+    rows = PriceHistory.objects.bulk_create([
         PriceHistory(product=product, retailer=offer['retailer'], price=offer['price'],
                      url=offer['url'], title=offer['title'], in_stock=offer['in_stock'],
-                     market=market, currency=MARKETS[market]['currency'], batch_id=batch_id)
+                     market=market, currency=MARKETS[market]['currency'], batch_id=batch_id, lookup_source=lookup_source)
         for offer in price_results
     ])
+    # A discovered offer has the original provider response timestamp, not a
+    # later viewing or saving timestamp. Direct lookups use the creation time.
+    if retrieved_at is not None:
+        PriceHistory.objects.filter(batch_id=batch_id).update(fetched_at=retrieved_at)
+    return rows
 
-def get_price_snapshot(product, market='in'):
-    """Most recent batch only, never a minimum over unrelated historical rows."""
-    qs = product.price_history.filter(market=market, batch_id__isnull=False)
-    latest = qs.order_by('-fetched_at', '-pk').first()
+def get_price_snapshot(product, market='in', *, lookup_source=None):
+    """Prefer dedicated product checks among fresh batches; retain history."""
+    qs = product.price_history.filter(market=market, batch_id__isnull=False,
+                                      currency=MARKETS[market]['currency'])
+    if lookup_source:
+        qs = qs.filter(lookup_source=lookup_source)
+    newer = qs.filter(fetched_at__gte=timezone.now() - PRICE_TTL)
+    # "product" sorts above "discovery"; both values defined by model choices.
+    latest = newer.order_by('-lookup_source', '-fetched_at', '-pk').first()
     if not latest:
-        return {'offers': [], 'checked_at': None, 'stale': True}
+        latest = qs.order_by('-fetched_at', '-pk').first()
+    if not latest:
+        return {'offers': [], 'checked_at': None, 'stale': True, 'lookup_source': None}
     offers = list(qs.filter(batch_id=latest.batch_id).order_by('price', 'retailer'))
     offers = [offer for offer in offers
-              if safe_offer_url(offer.url) and not listing_market_mismatch(offer.url, market) and offer.currency == MARKETS[market]['currency']
-              and offer.in_stock is not False]
+              if safe_offer_url(offer.url) and not listing_market_mismatch(offer.url, market)
+              and offer.currency == MARKETS[market]['currency'] and offer.in_stock is not False]
     return {'offers': offers, 'checked_at': latest.fetched_at,
-            'stale': latest.fetched_at < timezone.now() - PRICE_TTL}
+            'stale': latest.fetched_at < timezone.now() - PRICE_TTL,
+            'lookup_source': latest.lookup_source}
+
 
 def refresh_product_prices(product, market='in', *, batch=False):
     from .models import PriceRefreshState
@@ -125,7 +139,8 @@ def refresh_product_prices(product, market='in', *, batch=False):
     snapshot = get_price_snapshot(product, market)
     now = timezone.now()
     interval = PRICE_TTL if batch else timedelta(seconds=REFRESH_COOLDOWN)
-    if snapshot['checked_at'] and snapshot['checked_at'] >= now - interval:
+    if (snapshot['checked_at'] and snapshot['checked_at'] >= now - interval
+            and (batch or snapshot['lookup_source'] == 'product')):
         return snapshot, 'cached'
     # Durable cooldown protects both successful and unsuccessful API lookups,
     # even after the web process restarts. A conditional update claims work.

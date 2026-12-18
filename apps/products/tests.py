@@ -439,3 +439,104 @@ class ComparablePricingTests(TestCase):
         self.add_listing(self.other, '50', '100ml')
         PriceHistory.objects.filter(product=self.other).update(fetched_at=timezone.now()-timedelta(days=2))
         self.assertFalse(live_budget_dupes(self.base, self.candidates, 'in'))
+
+
+@override_settings(SERPER_API_KEY='test-api-key', SERPER_DAILY_REQUEST_LIMIT=10, DISCOVERY_DAILY_LIMIT=10)
+class DiscoveryPriceReuseTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.url = reverse('products:discover')
+        self.product = Product.objects.create(brand='Minimalist', name='Vitamin C 10% Face Serum',
+                        ingredients='Water, Glycerin', category='serum')
+        self.variant = Product.objects.create(brand='Minimalist', name='Vitamin C 16% Face Serum',
+                        ingredients='Water', category='serum')
+        self.listing = {'title': 'Minimalist 10% Vitamin C Face Serum 30ml', 'price': '₹284',
+                        'source': 'Purplle', 'link': 'https://www.google.com/search?ibp=oshop&prds=pid:123&gl=in'}
+
+    def test_one_request_records_only_safe_unique_title_matches(self):
+        from .models import ShoppingRequestDay
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {
+                'searchParameters': {'gl': 'in'}, 'shopping': [
+                    self.listing, self.listing,
+                    {**self.listing, 'source': 'Nykaa', 'price': '₹300'},
+                    {**self.listing, 'title': 'Minimalist 10% Vitamin C Face Serum with Retinol 30ml'},
+                    {**self.listing, 'title': 'Minimalist 5% Vitamin C Face Serum 30ml'},
+                    {**self.listing, 'title': 'Minimalist 10% Vitamin C Face Serum pack of 2 30ml'},
+                    {**self.listing, 'link': None},
+                    {**self.listing, 'link': 'https://www.google.com/search?tbm=shop&q=cream&gl=in'},
+                    {**self.listing, 'link': self.listing['link'].replace('gl=in', 'gl=us')},
+                    {**self.listing, 'availability': 'Out of stock'},
+                ]}
+            page = self.client.post(self.url, {'q': 'Minimalist', 'market': 'in'})
+            self.assertContains(page, '1 catalog product matched')
+            self.assertContains(page, '2 listings recorded without extra shopping requests')
+            self.assertContains(page, 'View catalog product')
+            self.assertEqual(PriceHistory.objects.count(), 2)
+            first_timestamp = PriceHistory.objects.first().fetched_at
+            self.client.post(self.url, {'q': 'Minimalist', 'market': 'in'})
+            self.assertEqual(post.call_count, 1)
+            self.assertEqual(PriceHistory.objects.count(), 2)
+            self.assertEqual(PriceHistory.objects.first().fetched_at, first_timestamp)
+        self.assertEqual(ShoppingRequestDay.objects.get().requests, 1)
+        self.assertEqual(Product.objects.count(), 2)
+        self.product.refresh_from_db()
+        self.assertIsNone(self.product.price)
+        snapshot = get_price_snapshot(self.product, 'in')
+        self.assertEqual(snapshot['lookup_source'], 'discovery')
+        self.assertEqual(snapshot['offers'][0].price, Decimal('284'))
+        self.assertEqual(snapshot['checked_at'], first_timestamp)
+        self.assertFalse(get_price_snapshot(self.variant, 'in')['offers'])
+        catalog = self.client.get(reverse('products:list'), {'market': 'in', 'priced_only': '1'})
+        self.assertContains(catalog, 'INR 284.00')
+        self.assertContains(catalog, 'Discovery title match')
+
+    def test_dedicated_search_wins_and_supplementary_discovery_is_visible(self):
+        save_prices_to_history(self.product, [{
+            'retailer': 'Minimalist', 'price': Decimal('499'), 'url': 'https://beminimalist.co/products/vitamin-c',
+            'title': self.listing['title'], 'in_stock': None}], 'in')
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {'searchParameters': {'gl': 'in'}, 'shopping': [self.listing]}
+            self.client.post(self.url, {'q': 'Minimalist', 'market': 'in'})
+        current = get_price_snapshot(self.product, 'in')
+        self.assertEqual(current['lookup_source'], 'product')
+        self.assertEqual(current['offers'][0].price, Decimal('499'))
+        catalog = self.client.get(reverse('products:list'), {'market': 'in', 'priced_only': '1'})
+        self.assertContains(catalog, 'INR 499.00')
+        detail = self.client.get(reverse('products:detail', args=[self.product.slug]))
+        self.assertContains(detail, 'Other discovery listings')
+        self.assertContains(detail, 'INR 284.00')
+        from .live_comparison import current_listings
+        self.assertEqual(current_listings([self.product], 'in')[self.product.pk][0].price, Decimal('499'))
+        PriceHistory.objects.filter(lookup_source='product').update(fetched_at=timezone.now()-timedelta(days=2))
+        self.assertEqual(get_price_snapshot(self.product, 'in')['lookup_source'], 'discovery')
+
+    def test_unconfirmed_and_ambiguous_market_results_not_saved(self):
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {'shopping': [self.listing]}
+            self.client.post(self.url, {'q': 'Minimalist', 'market': 'in'})
+            self.assertEqual(PriceHistory.objects.count(), 0)
+            Product.objects.create(brand='Minimalist', name='10% Vitamin C Face Serum',
+                                   ingredients='Water', category='serum')
+            cache.clear()
+            post.return_value.json.return_value = {'searchParameters': {'gl': 'in'}, 'shopping': [self.listing]}
+            self.client.post(self.url, {'q': 'Minimalist', 'market': 'in'})
+            self.assertEqual(PriceHistory.objects.count(), 0)
+
+    def test_manual_dedicated_search_not_blocked_by_recent_discovery(self):
+        from .price_fetcher import refresh_product_prices
+        with patch('apps.products.price_fetcher.requests.post') as post:
+            post.return_value.json.return_value = {'searchParameters': {'gl': 'in'}, 'shopping': [self.listing]}
+            self.client.post(self.url, {'q': 'Minimalist', 'market': 'in'})
+            snapshot, status = refresh_product_prices(self.product, 'in')
+            self.assertEqual(status, 'updated')
+            self.assertEqual(snapshot['lookup_source'], 'product')
+            self.assertEqual(post.call_count, 2)
+
+    def test_catalog_size_and_multi_strength_variant_matching(self):
+        from .discovery_matching import matches_catalog_listing
+        self.product.name = 'Niacinamide 10% Zinc 1% Serum 30ml'
+        self.assertTrue(matches_catalog_listing('Minimalist Niacinamide 10% Zinc 1% Serum 30ml', self.product))
+        self.assertFalse(matches_catalog_listing('Minimalist Niacinamide 1% Zinc 10% Serum 30ml', self.product))
+        self.assertFalse(matches_catalog_listing('Minimalist Niacinamide 10% Zinc 1% Serum 60ml', self.product))
+        self.assertFalse(matches_catalog_listing('Minimalist Niacinamide 10% Zinc 1% Serum', self.product))

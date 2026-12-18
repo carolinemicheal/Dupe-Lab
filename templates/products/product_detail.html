@@ -44,6 +44,7 @@
               {% if price_snapshot.offers %}
                 <div style="font-size:0.78rem;color:var(--ink-lt);margin-bottom:8px;">
                   {% if price_snapshot.stale %}Older listings — refresh for current results.{% else %}Latest price search.{% endif %}
+                  {% if price_snapshot.lookup_source == 'discovery' %}Discovery title match — not a verified SKU.{% else %}Dedicated product search.{% endif %}
                   Checked {{ price_snapshot.checked_at|date:"d M Y, H:i T" }}.
                 </div>
                 <div class="flex flex-col gap-2">
@@ -57,7 +58,7 @@
                       <p style="font-size:0.7rem;color:var(--ink-lt);">{% if offer.in_stock is True %}Listed in stock{% else %}Availability unverified{% endif %}</p>
                     </div>
                     <div style="text-align:right;white-space:nowrap;">
-                      {% if forloop.first and not price_snapshot.stale %}<span class="pill pill-sage" style="font-size:0.62rem;">Lowest listed</span>{% endif %}
+                      {% if forloop.first and not price_snapshot.stale %}<span class="pill pill-sage" style="font-size:0.62rem;">Lowest listed in this search</span>{% endif %}
                       <p style="font-size:1.05rem;color:var(--sage-dk);font-weight:600;">{{ offer.price|money:offer.currency }}</p>
                       {% if offer.package %}
                         <p style="font-size:0.73rem;">{{ offer.package.amount }} {{ offer.package.unit }} · {{ offer.package.per100|money:offer.currency }} / 100 {{ offer.package.unit }}</p>
@@ -69,6 +70,18 @@
                 </div>
               {% else %}
                 <p style="font-size:0.83rem;color:var(--ink-lt);">No matching retailer listings have been saved for {{ market_info.name }}.</p>
+              {% endif %}
+              {% if supplementary_discovery %}
+                <details class="mt-4">
+                  <summary style="font-size:0.85rem;color:var(--sage-dk);cursor:pointer;">Other discovery listings ({{ supplementary_discovery.offers|length }})</summary>
+                  <p style="font-size:0.72rem;color:var(--ink-lt);margin:6px 0;">Title matches from {{ supplementary_discovery.checked_at|date:"d M Y, H:i T" }}; not merged into the dedicated search prices.</p>
+                  {% for offer in supplementary_discovery.offers %}
+                  <a href="{{ offer.url }}" target="_blank" rel="noopener noreferrer" class="flex items-center justify-between gap-3 p-3" style="border:1px solid #e8e3da;border-radius:8px;color:inherit;text-decoration:none;margin-bottom:6px;">
+                    <div><strong>{{ offer.retailer }}</strong><p style="font-size:0.75rem;">{{ offer.title }}</p><p style="font-size:0.72rem;">{% if offer.in_stock is True %}Listed in stock{% else %}Availability unverified{% endif %}</p></div>
+                    <div style="text-align:right;"><strong>{{ offer.price|money:offer.currency }}</strong><p style="font-size:0.72rem;">{% if offer.package %}{{ offer.package.per100|money:offer.currency }} / 100 {{ offer.package.unit }}{% else %}Size unconfirmed{% endif %}</p></div>
+                  </a>
+                  {% endfor %}
+                </details>
               {% endif %}
               <p style="font-size:0.73rem;color:var(--ink-lt);margin-top:8px;">Prices are retailer search listings, not checkout quotes. Check package size, formulation, shipping and stock on the retailer's page before buying.</p>
               {% if product.price %}

@@ -461,3 +461,26 @@ known Indian retailers are supported. No arbitrary redirects are resolved.
 - The new database migration adds only request counters and attempt tracking;
   it does not delete existing products or history. Product images and further
   catalog expansion are deliberately deferred while pricing is prioritized.
+
+### Discovery-to-catalog price reuse (2.4)
+
+- An explicitly submitted discovery search can now record existing catalog
+  title matches without additional API requests. Only fresh provider responses
+  confirming the market are eligible. Matching requires a unique full normalized
+  brand/product identity and the same strengths, as well as the catalog's
+  package size if specified. Obvious multipacks, ambiguous matches, different
+  variants, linkless results, generic search links and out-of-stock results are
+  not recorded. No catalog products or ingredients are created or modified.
+- Matched discovery offers are stored as their own source-marked batch with
+  the original retrieval time. Reopening cached discovery results does not
+  write new history rows or extend freshness. A recent dedicated product
+  search takes precedence over a discovery batch for price cards, filters and
+  live savings; other recent discovery offers remain separately visible on
+  the product page. Without a recent dedicated search, a recent discovery
+  match can fill a missing local price. A title match is not a verified SKU or
+  ingredient equivalence. Unit-price savings still require clear package sizes.
+- Automatic refresh remains disabled and no new scheduler is created.
+  Persistent database storage is **required** for paid search observations
+  and request counters to survive Render restarts or deployments. A free
+  service's ephemeral SQLite database will lose these records when replaced.
+  Confirm persistent storage before running bulk paid lookups.
