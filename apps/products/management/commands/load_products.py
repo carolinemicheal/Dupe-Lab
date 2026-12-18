@@ -60,7 +60,7 @@ class Command(BaseCommand):
         updated = 0
         errors = 0
 
-        with open(csv_path, newline='', encoding='utf-8') as f:
+        with open(csv_path, newline='', encoding='utf-8-sig') as f:
             reader = csv.DictReader(f)
 
             for row_num, row in enumerate(reader, start=2):

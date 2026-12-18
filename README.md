@@ -53,7 +53,7 @@ python manage.py createsuperuser
 ### 4. Load sample data
 
 ```bash
-# Load the 45-product seed catalog (35 legacy + 10 brand-sourced products)
+# Load the 68-product seed catalog (33 legacy + 35 brand-sourced products)
 python manage.py load_products
 
 # Seed ingredient descriptions
@@ -80,7 +80,7 @@ ai_skincare_dupe_finder/
 ├── manage.py
 ├── requirements.txt
 ├── data/
-│   └── skincare_products.csv          # Seed catalog (45 products)
+│   └── skincare_products.csv          # Seed catalog (68 products)
 │
 ├── ai_skincare_dupe_finder/
 │   ├── settings.py                    # Django settings
@@ -384,11 +384,13 @@ known Indian retailers are supported. No arbitrary redirects are resolved.
   not an account-wide provider quota; the default single-worker Render service
   has a process-local cache. Use shared cache and provider-level quotas before
   scaling or allowing high public traffic.
-- The seed catalog includes 10 additional products with full ingredient
-  declarations sourced from brand product pages. New products have no invented
+- The 2.2 seed catalog includes 35 products with dated full ingredient
+  declarations sourced from brand product pages (23 new, two corrected, ten
+  previously sourced). New products have no invented
   prices, ratings, or skin-type suitability flags. Source URL and review date
-  are displayed on detail pages and exposed by the detail API; the original 35
-  entries remain labeled as unsourced legacy catalog data. Brand formulas can
+  are displayed on detail pages and exposed by the detail API; 33 original entries
+  remain labeled as unsourced legacy catalog data. The two corrected formulas
+  no longer carry reference prices or ratings from the old formulas. Brand formulas can
   differ by market, size, or batch, so check packaging. No claim of exhaustive
   coverage or clinical equivalence is made.
 - To add more reviewed formulas, include the optional CSV columns
@@ -397,3 +399,27 @@ known Indian retailers are supported. No arbitrary redirects are resolved.
   not the synthetic product generator. Import without `--clear` and rebuild
   the similarity cache; this preserves existing products and price history.
   A non-destructive migration adds the provenance fields.
+
+### Market-confirmed shopping and catalog validation (2.2)
+
+- Shopping sends the selected country explicitly, with up to 40 results per
+  request. If the provider echoes a different country, the response is rejected.
+  Google Shopping URLs explicitly referencing a different country are also
+  rejected. Discovery preserves different retailers even for shared product
+  links; when the provider confirms the country but omits a listing URL,
+  discovery can display the reported price with a clearly labeled search link.
+  Exact product price history still requires an accepted listing link.
+- To expand the ingredient catalog in reviewed batches, validate the CSV before
+  importing. Validation checks required fields, duplicate brand/name pairs,
+  categories, price/rating fields and dated HTTPS source URLs. It cannot verify
+  the ingredient list against the source automatically.
+  ```bash
+  python manage.py validate_catalog
+  python manage.py validate_catalog --csv new_products.csv --require-source
+  python manage.py load_products --csv new_products.csv
+  python manage.py build_similarity_cache
+  ```
+  Use a backup before production imports. Do not use `--clear` for additions.
+  The catalog is not exhaustive; only documented formulas should be added to
+  ingredient comparisons. Shopping discovery does not automatically create
+  catalog entries.

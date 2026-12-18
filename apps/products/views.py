@@ -300,7 +300,7 @@ def refresh_price(request, product_id):
         if diagnostics.get('returned', 0):
             rejected = ', '.join(
                 f"{diagnostics[key]} {label}" for key, label in [
-                    ('title_mismatch', 'product mismatch'), ('currency_or_price', 'wrong or missing price'),
+                    ('wrong_market', 'wrong-country listing'), ('title_mismatch', 'product mismatch'), ('currency_or_price', 'wrong or missing price'),
                     ('unsupported_link', 'unsupported link'), ('out_of_stock', 'out of stock'),
                     ('malformed', 'malformed listing'),
                 ] if diagnostics.get(key, 0)
