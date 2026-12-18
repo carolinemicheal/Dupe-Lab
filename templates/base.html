@@ -264,7 +264,7 @@
                 <span style="font-weight:500;">${p.name}</span>
                 <span style="color:var(--ink-lt);margin-left:6px;font-size:0.78rem;">${p.brand}</span>
               </div>
-              ${p.price ? `<span style="color:var(--sage-dk);font-weight:500;">$${p.price}</span>` : ''}
+              ${p.price ? `<span style="color:var(--sage-dk);font-weight:500;">${p.currency || "UNK"} ${p.price}</span>` : ''}
             </div>
           `).join('');
           resultsEl.style.display = 'block';

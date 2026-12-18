@@ -8,7 +8,8 @@ from rest_framework.response import Response
 from apps.ingredients.safety import check_ingredient_safety
 from .models import Product, SimilarityCache
 from .serializers import ProductSerializer, ProductDetailSerializer
-from .price_fetcher import get_best_price, fetch_prices_for_product, save_prices_to_history
+from .price_fetcher import get_price_snapshot, refresh_product_prices, PriceLookupError
+from .price_matching import MARKETS, safe_offer_url
 
 
 def home(request):
@@ -22,14 +23,15 @@ def home(request):
     })
 
 
+@require_GET
 def resolve_price_url(request, product_id):
-    from .price_fetcher import resolve_real_url
+    """Legacy link only: redirect to a validated, previously saved listing."""
     from django.shortcuts import redirect
-    url = request.GET.get('url', '')
-    if not url:
-        return JsonResponse({'error': 'No URL provided'}, status=400)
-    final_url = resolve_real_url(url)
-    return redirect(final_url)
+    product = get_object_or_404(Product, pk=product_id)
+    url = safe_offer_url(request.GET.get('url', ''))
+    if not url or not product.price_history.filter(url=url, batch_id__isnull=False).exists():
+        return JsonResponse({'error': 'Unknown listing'}, status=400)
+    return redirect(url)
 
 
 def product_list(request):
@@ -41,6 +43,11 @@ def product_list(request):
     made_in_india = request.GET.get('made_in_india', '')
     is_ayurvedic = request.GET.get('is_ayurvedic', '')
     sort         = request.GET.get('sort', '')
+    catalog_currency = request.GET.get('currency', '').upper()
+    if catalog_currency not in {'INR', 'USD', 'CAD'}:
+        catalog_currency = ''
+    if (min_price or max_price or sort in {'price_asc','price_desc'}) and not catalog_currency:
+        catalog_currency = 'USD'
 
     products = Product.objects.all()
 
@@ -52,29 +59,28 @@ def product_list(request):
         )
     if category:
         products = products.filter(category=category)
-    if skin_type:
+    if skin_type in {'dry','oily','normal','combination','sensitive'}:
         products = products.filter(**{f'skin_{skin_type}': True})
-    if min_price:
-        try:
-            products = products.filter(price__gte=float(min_price))
-        except ValueError:
-            pass
-    if max_price:
-        try:
-            val = float(max_price)
-            if val < 5000:
-                products = products.filter(price__lte=val)
-        except ValueError:
-            pass
+    if catalog_currency:
+        products = products.filter(currency=catalog_currency)
+    from decimal import Decimal, InvalidOperation
+    for lookup, raw in [('price__gte', min_price), ('price__lte', max_price)]:
+        if raw:
+            try:
+                value = Decimal(raw)
+                if value.is_finite() and 0 <= value < Decimal('100000000'):
+                    products = products.filter(**{lookup: value})
+            except InvalidOperation:
+                pass
     if made_in_india:
         products = products.filter(made_in_india=True)
     if is_ayurvedic:
         products = products.filter(is_ayurvedic=True)
 
     if sort == 'price_asc':
-        products = products.order_by('price')
+        products = products.filter(price__isnull=False).order_by('price')
     elif sort == 'price_desc':
-        products = products.order_by('-price')
+        products = products.filter(price__isnull=False).order_by('-price')
     elif sort == 'rank':
         products = products.order_by('-rank')
 
@@ -88,6 +94,7 @@ def product_list(request):
         'category': category,
         'skin_type': skin_type,
         'min_price': min_price,
+        'catalog_currency': catalog_currency,
         'max_price': max_price,
         'made_in_india': made_in_india,
         'is_ayurvedic': is_ayurvedic,
@@ -131,8 +138,10 @@ def product_detail(request, slug):
             review_submitted = True
 
     # ── Price & ingredients ───────────────────────────────────
-    best_price    = get_best_price(product)
-    price_history = product.price_history.order_by('fetched_at')[:30]
+    market = request.GET.get('market', 'in')
+    if market not in MARKETS:
+        market = 'in'
+    price_snapshot = get_price_snapshot(product, market)
     ingredients   = product.get_ingredient_list()
 
     # ── Similar products ──────────────────────────────────────
@@ -147,8 +156,7 @@ def product_detail(request, slug):
     for sc in similar_cache:
         if (sc.product_b.price
                 and product.price
-                and sc.product_b.price < product.price
-                and sc.similarity_score >= 0.5):
+                and sc.is_budget_dupe):
             budget_dupes.append({
                 'product': sc.product_b,
                 'score':   sc.similarity_score,
@@ -173,8 +181,10 @@ def product_detail(request, slug):
 
     return render(request, 'products/product_detail.html', {
         'product':          product,
-        'best_price':       best_price,
-        'price_history':    price_history,
+        'market': market,
+        'markets': MARKETS,
+        'market_info': MARKETS[market],
+        'price_snapshot': price_snapshot,
         'ingredients':      ingredients,
         'similar_products': similar_cache,
         'budget_dupes':     budget_dupes,
@@ -193,7 +203,7 @@ def search_autocomplete(request):
         return JsonResponse({'results': []})
     products = Product.objects.filter(
         Q(name__icontains=q) | Q(brand__icontains=q)
-    ).values('id', 'name', 'brand', 'price', 'slug')[:8]
+    ).values('id', 'name', 'brand', 'price', 'currency', 'slug')[:8]
     return JsonResponse({'results': list(products)})
 
 
@@ -207,7 +217,7 @@ def api_search_product(request):
         products = products.filter(Q(name__icontains=q) | Q(brand__icontains=q))
     if category:
         products = products.filter(category=category)
-    if skin_type:
+    if skin_type in {'dry','oily','normal','combination','sensitive'}:
         products = products.filter(**{f'skin_{skin_type}': True})
     serializer = ProductSerializer(products[:20], many=True)
     return Response({'count': products.count(), 'results': serializer.data})
@@ -220,21 +230,49 @@ def api_product_detail(request, pk):
     return Response(serializer.data)
 
 
-from django.http import JsonResponse
+from django.views.decorators.http import require_POST
 
+@require_POST
 def refresh_price(request, product_id):
-    if request.method != 'POST':
-        return JsonResponse({'error': 'POST required'}, status=405)
     product = get_object_or_404(Product, id=product_id)
-    results = fetch_prices_for_product(product)
-    if results:
-        save_prices_to_history(product, results)
-        cheapest = min(results, key=lambda x: x['price'])
-        return JsonResponse({
-            'success':  True,
-            'price':    cheapest['price'],
-            'retailer': cheapest['retailer'],
-            'url':      cheapest['url'],
-            'count':    len(results),
-        })
-    return JsonResponse({'success': False, 'message': 'No prices found'})
+    market = request.GET.get('market', 'in')
+    if market not in MARKETS:
+        return JsonResponse({'success': False, 'message': 'Unsupported market.'}, status=400)
+    try:
+        snapshot, status = refresh_product_prices(product, market)
+    except PriceLookupError as exc:
+        return JsonResponse({'success': False, 'message': str(exc)}, status=503)
+    return JsonResponse({
+        'success': status in {'updated', 'cached'},
+        'status': status,
+        'count': len(snapshot['offers']),
+        'offers': [serialize_offer(offer) for offer in snapshot['offers']],
+        'market': market,
+        'currency': MARKETS[market]['currency'],
+        'checked_at': snapshot['checked_at'],
+        'message': {
+            'updated': 'Listings updated.',
+            'cached': 'Showing recently checked listings.',
+            'cooldown': 'Recently checked. Please wait before checking again.',
+            'no_matches': 'No reliable matching listings found. Existing results have not been replaced.',
+        }[status],
+    })
+
+
+def serialize_offer(offer):
+    return {'retailer': offer.retailer, 'price': str(offer.price),
+            'currency': offer.currency, 'title': offer.title, 'url': offer.url,
+            'in_stock': offer.in_stock}
+
+@require_GET
+def api_product_prices(request, product_id):
+    product = get_object_or_404(Product, pk=product_id)
+    market = request.GET.get('market', 'in')
+    if market not in MARKETS:
+        return JsonResponse({'error': 'Unsupported market.'}, status=400)
+    snapshot = get_price_snapshot(product, market)
+    return JsonResponse({
+        'product_id': product.pk, 'market': market, 'currency': MARKETS[market]['currency'],
+        'checked_at': snapshot['checked_at'], 'stale': snapshot['stale'],
+        'offers': [serialize_offer(offer) for offer in snapshot['offers']],
+    })

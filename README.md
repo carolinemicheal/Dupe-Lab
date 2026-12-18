@@ -282,3 +282,71 @@ MIT — free to use and modify for personal and commercial projects.
 ---
 
 *Built with ❤️ for skincare nerds and budget-conscious beauty enthusiasts.*
+
+
+## Retailer price comparison (Dupe Lab 2.0 — first release)
+
+A product detail page can check retailer listings through the Serper Google Shopping
+API. India (INR) is the default market; the country selector also supports Canada
+and the United States. Click **Check prices** to make an on-demand lookup.
+Each result gives its retailer, exact listing title, currency, listed price, link,
+and availability if the provider reports it. Prices are search listings, not
+checkout quotes. Package sizes, taxes, shipping, stock and formulations can vary;
+a lowest listing is not a verified lowest unit price.
+
+### Configuration
+
+Set `SERPER_API_KEY` in your local `.env` or Render Environment Variables, not
+in GitHub source code. Leave it blank if lookup is not configured. The app will
+continue to work and report that live lookup is unavailable. No sample offers
+are fabricated. A provider account and sufficient query credits are required.
+
+```bash
+python manage.py migrate
+python manage.py load_products
+python manage.py build_similarity_cache
+python manage.py test apps.products
+python manage.py runserver
+```
+
+On Render, configure `SERPER_API_KEY` under the service's Environment settings.
+The existing Docker startup runs migrations and imports the catalog. Back up the
+database before deploying. A persistent PostgreSQL database (or a suitable
+persistent disk) is necessary for listings and other data to survive restarts.
+
+- The latest batch of listings is shown, sorted by listed price; historic rows are retained.
+- Results older than 24 hours are marked stale. Recently checked products reuse their
+  snapshot for 30 minutes; unsuccessful lookups also have a local cache cooldown.
+  For multiple workers, use a shared cache backend and production rate limiting.
+- Country and currency are stored per snapshot; older rows without reliable metadata
+  are preserved but excluded from live comparisons. Foreign-currency results,
+  obvious multipacks and incompatible listed strengths/sizes are rejected.
+- The original bundled CSV prices were previously shown with dollar signs; this
+  release explicitly labels them USD as an assumption based on that display and
+  the US-style values. They remain unverified **catalog reference prices**,
+  not current prices. Custom CSVs should supply an explicit `currency` column
+  (INR, USD, CAD); omission marks the currency unknown. No exchange rates are assumed.
+- Similarity is displayed as a percentage consistently. Budget dupes use same-currency
+  catalog reference prices and the existing 75% similarity threshold. Live retailer
+  listings are deliberately separate: comparing pack sizes/unit prices and
+  re-ranking dupes using equivalent current retail offers are future enhancements.
+- The conservative match may omit legitimate offers. Exact SKU/EAN and size
+  metadata should be added to the catalog for greater reliability.
+
+To refresh stale products in a country from an authorized terminal:
+
+```bash
+python manage.py refresh_prices --market in --limit 35
+```
+
+This consumes provider query credits, so schedule only when needed. The read-only
+endpoint `GET /api/products/<id>/prices/?market=in` returns the stored current
+snapshot (including staleness and currency) without consuming any provider credit.
+The refresh endpoint accepts a CSRF-protected POST. It does not download arbitrary
+retailer URLs on the server.
+
+### Verification
+
+Tests use synthetic shopping responses and a temporary SQLite database. An API key
+is needed for an end-to-end real-provider test; no live retailer prices are asserted
+in the tests.

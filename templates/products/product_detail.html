@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load price_tags %}
 {% block title %}{{ product.brand }} {{ product.name }} — Dupe Lab{% endblock %}
 
 {% block content %}
@@ -29,45 +30,50 @@
             <div style="font-size:0.8rem;letter-spacing:0.1em;text-transform:uppercase;color:var(--sage);margin-bottom:5px;">{{ product.brand }}</div>
             <h1 style="font-size:1.8rem;font-weight:400;line-height:1.2;margin-bottom:12px;">{{ product.name }}</h1>
 
-            <!-- ── Price Section ── -->
-            <div id="price-section" style="margin:16px 0;">
-              {% if best_price %}
-                <div style="font-family:'Cormorant Garamond',serif;font-size:2.2rem;color:var(--sage-dk);">
-                  ₹{{ best_price.price }}
+            <section id="price-section" style="margin:18px 0;">
+              <h2 style="font-size:1.2rem;font-weight:600;margin-bottom:8px;">Compare retailer prices</h2>
+              <form method="get" class="flex items-center gap-2 flex-wrap mb-3">
+                <label for="price-market" style="font-size:0.82rem;">Country</label>
+                <select name="market" id="price-market" onchange="this.form.submit()" class="btn-outline">
+                  {% for code, info in markets.items %}
+                  <option value="{{ code }}" {% if market == code %}selected{% endif %}>{{ info.name }} · {{ info.currency }}</option>
+                  {% endfor %}
+                </select>
+                <noscript><button type="submit" class="btn-outline">Go</button></noscript>
+              </form>
+              {% if price_snapshot.offers %}
+                <div style="font-size:0.78rem;color:var(--ink-lt);margin-bottom:8px;">
+                  {% if price_snapshot.stale %}Older listings — refresh for current results.{% else %}Latest price search.{% endif %}
+                  Checked {{ price_snapshot.checked_at|date:"d M Y, H:i T" }}.
                 </div>
-                <div style="font-size:0.78rem;color:var(--ink-lt);margin-top:4px;">
-                  Best price on {{ best_price.retailer|capfirst }}
+                <div class="flex flex-col gap-2">
+                  {% for offer in price_snapshot.offers %}
+                  <a href="{{ offer.url }}" target="_blank" rel="noopener noreferrer"
+                     class="flex items-center justify-between gap-3 p-3"
+                     style="background:#f7faf7;border:1px solid #dce8dd;border-radius:8px;text-decoration:none;color:inherit;">
+                    <div style="min-width:0;">
+                      <strong style="font-size:0.85rem;">{{ offer.retailer }}</strong>
+                      <p style="font-size:0.72rem;color:var(--ink-lt);overflow-wrap:anywhere;">{{ offer.title }}</p>
+                      <p style="font-size:0.7rem;color:var(--ink-lt);">{% if offer.in_stock is True %}Listed in stock{% else %}Availability unverified{% endif %}</p>
+                    </div>
+                    <div style="text-align:right;white-space:nowrap;">
+                      {% if forloop.first and not price_snapshot.stale %}<span class="pill pill-sage" style="font-size:0.62rem;">Lowest listed</span>{% endif %}
+                      <p style="font-size:1.05rem;color:var(--sage-dk);font-weight:600;">{{ offer.price|money:offer.currency }}</p>
+                      <span style="font-size:0.7rem;">View listing ↗</span>
+                    </div>
+                  </a>
+                  {% endfor %}
                 </div>
-                {% if best_price.url %}
-                <a href="/products/resolve-url/{{ product.id }}/?url={{ best_price.url|urlencode }}"
-                   target="_blank"
-                   rel="noopener noreferrer"
-                   style="display:inline-flex;align-items:center;gap:6px;margin-top:8px;
-                          padding:9px 18px;background:#16a34a;color:white;border-radius:8px;
-                          font-weight:600;font-size:0.85rem;text-decoration:none;
-                          transition:background 0.15s;font-family:'DM Sans',sans-serif;"
-                   onmouseover="this.style.background='#15803d'"
-                   onmouseout="this.style.background='#16a34a'">
-                  🛒 Buy Now
-                </a>
-                {% endif %}
-              {% elif product.price %}
-                <div style="font-family:'Cormorant Garamond',serif;font-size:2.2rem;color:var(--sage-dk);">
-                  {% if product.currency == 'INR' %}₹{% else %}${% endif %}{{ product.price|floatformat:0 }}
-                </div>
+              {% else %}
+                <p style="font-size:0.83rem;color:var(--ink-lt);">No matching retailer listings have been saved for {{ market_info.name }}.</p>
               {% endif %}
-
-              <div style="margin-top:10px;">
-                <button onclick="refreshPrice({{ product.id }})"
-                        id="refresh-btn"
-                        style="padding:8px 16px;background:#f0f0f0;border:1px solid #ddd;
-                               border-radius:6px;cursor:pointer;font-size:0.8rem;
-                               font-family:'DM Sans',sans-serif;">
-                  Refresh price
-                </button>
-                <span id="refresh-status" style="font-size:0.75rem;color:var(--ink-lt);margin-left:8px;"></span>
-              </div>
-            </div>
+              <p style="font-size:0.73rem;color:var(--ink-lt);margin-top:8px;">Prices are retailer search listings, not checkout quotes. Check package size, formulation, shipping and stock on the retailer's page before buying.</p>
+              {% if product.price %}
+                <p style="font-size:0.78rem;color:var(--ink-lt);margin-top:8px;">Catalog reference: {{ product.price|money:product.currency }} (not live)</p>
+              {% endif %}
+              <button type="button" onclick="refreshPrice({{ product.id }})" id="refresh-btn" class="btn-primary mt-3">Check prices</button>
+              <p id="refresh-status" role="status" aria-live="polite" style="font-size:0.78rem;margin-top:8px;"></p>
+            </section>
             <!-- ── End Price Section ── -->
 
           </div>
@@ -376,7 +382,7 @@
 
       <div class="card p-5">
         <h2 style="font-size:1.1rem;font-weight:400;margin-bottom:4px;">Budget Dupes</h2>
-        <p style="font-size:0.78rem;color:var(--ink-lt);margin-bottom:14px;">Similar formula, lower price</p>
+        <p style="font-size:0.78rem;color:var(--ink-lt);margin-bottom:14px;">Similar formula, lower catalog reference price (not live)</p>
 
         {% if budget_dupes %}
         <div class="flex flex-col gap-3">
@@ -394,19 +400,19 @@
                 <div>
                   <div style="font-family:'Cormorant Garamond',serif;font-size:1.2rem;color:var(--sage-dk);">
                     {% if dupe.product.price %}
-                      {% if dupe.product.currency == 'INR' %}₹{% else %}${% endif %}{{ dupe.product.price|floatformat:0 }}
+                      {{ dupe.product.price|money:dupe.product.currency }}
                     {% else %}—{% endif %}
                   </div>
                   {% if dupe.saving %}
                   <div style="font-size:0.7rem;color:#16a34a;">
-                    Save {% if product.currency == 'INR' %}₹{% else %}${% endif %}{{ dupe.saving|floatformat:0 }} vs original
+                    Save {{ dupe.saving|money:product.currency }} vs original
                   </div>
                   {% endif %}
                 </div>
                 <div style="text-align:right;">
-                  <div style="font-size:0.7rem;color:var(--ink-lt);margin-bottom:2px;">{{ dupe.score|floatformat:0 }}% match</div>
+                  <div style="font-size:0.7rem;color:var(--ink-lt);margin-bottom:2px;">{{ dupe.score|percent }}% match</div>
                   <div class="sim-bar" style="width:80px;">
-                    <div class="sim-bar-fill" style="width:{{ dupe.score|floatformat:0 }}%;"></div>
+                    <div class="sim-bar-fill" style="width:{{ dupe.score|percent }}%;"></div>
                   </div>
                 </div>
               </div>
@@ -461,7 +467,7 @@
           {% if product.price %}
           <div class="flex justify-between" style="font-size:0.83rem;">
             <span style="color:var(--ink-lt);">Price</span>
-            <strong style="color:var(--sage-dk);">{% if product.currency == 'INR' %}₹{% else %}${% endif %}{{ product.price|floatformat:0 }}</strong>
+            <strong style="color:var(--sage-dk);">{{ product.price|money:product.currency }}</strong>
           </div>
           {% endif %}
           {% if product.rank %}
@@ -535,42 +541,22 @@
 {% block extra_js %}
 <script>
 /* ── Refresh Price ── */
-function refreshPrice(productId) {
-  const btn    = document.getElementById('refresh-btn');
+async function refreshPrice(productId) {
+  const btn = document.getElementById('refresh-btn');
   const status = document.getElementById('refresh-status');
-  btn.disabled = true;
-  btn.textContent = 'Fetching...';
-  status.textContent = '';
-
-  fetch(`/products/refresh-price/${productId}/`, {
-    method: 'POST',
-    headers: {
-      'X-CSRFToken': '{{ csrf_token }}',
-      'Content-Type': 'application/json',
-    }
-  })
-  .then(r => r.json())
-  .then(data => {
-    if (data.success) {
-      status.textContent = `Updated — ₹${data.price} on ${data.retailer} (${data.count} stores found)`;
-      status.style.color = '#16a34a';
-      const priceEl = document.querySelector('#price-section [style*="Cormorant"]');
-      if (priceEl) priceEl.textContent = `₹${Math.round(data.price)}`;
-      const retailerEl = document.querySelector('#price-section [style*="0.78rem"]');
-      if (retailerEl) retailerEl.textContent = `Best price on ${data.retailer}`;
-    } else {
-      status.textContent = 'No prices found. Try again later.';
-      status.style.color = '#dc2626';
-    }
-    btn.disabled = false;
-    btn.textContent = 'Refresh price';
-  })
-  .catch(() => {
-    status.textContent = 'Error fetching price.';
-    status.style.color = '#dc2626';
-    btn.disabled = false;
-    btn.textContent = 'Refresh price';
-  });
+  btn.disabled = true; btn.textContent = 'Checking…'; status.textContent = '';
+  try {
+    const response = await fetch(requestPriceURL(productId), {
+      method: 'POST', headers: {'X-CSRFToken': '{{ csrf_token }}'}
+    });
+    const data = await response.json();
+    if (data.success) { window.location.reload(); return; }
+    status.textContent = data.message || 'Could not check prices.';
+  } catch (error) { status.textContent = 'Could not check prices. Please try again later.'; }
+  finally { btn.disabled = false; btn.textContent = 'Check prices'; }
+}
+function requestPriceURL(productId) {
+  return '/products/refresh-price/' + productId + '/?market=' + encodeURIComponent(document.getElementById('price-market').value);
 }
 
 /* ── Ingredient Modal ── */

@@ -1,240 +1,98 @@
-import requests
-from requests.exceptions import RequestException
+"""Shopping price snapshots. Catalog prices and live listing prices stay separate."""
+import logging
+import uuid
+from datetime import timedelta
 from django.conf import settings
+from django.core.cache import cache
+from django.db import transaction
 from django.utils import timezone
-from decimal import Decimal
-import re
+import requests
+from .price_matching import MARKETS, parse_offers, safe_offer_url
 
+logger = logging.getLogger(__name__)
 SERPER_URL = "https://google.serper.dev/shopping"
+PRICE_TTL = timedelta(hours=24)
+REFRESH_COOLDOWN = 30 * 60
 
-RETAILERS = {
-    'nykaa':         'Nykaa',
-    'myntra':        'Myntra',
-    'amazon':        'Amazon',
-    'flipkart':      'Flipkart',
-    'purplle':       'Purplle',
-    'sephora':       'Sephora',
-    'shoppersstop':  'Shoppers Stop',
-    'shoppers stop': 'Shoppers Stop',
-    'tira':          'Tira',
-    'bigbasket':     'BigBasket',
-    'blinkit':       'Blinkit',
-    'meesho':        'Meesho',
-}
+class PriceLookupError(Exception):
+    pass
 
-
-def identify_retailer(source: str, url: str) -> str:
-    """
-    Identify retailer from Serper's source field first (most reliable),
-    then fall back to URL matching.
-    """
-    source_lower = source.lower()
-    for key, name in RETAILERS.items():
-        if key in source_lower:
-            return name
-
-    url_lower = url.lower()
-    for key, name in RETAILERS.items():
-        if key in url_lower:
-            return name
-
-    # Return source name directly — better than 'other'
-    return source if source else 'other'
-
-
-def resolve_real_url(google_url: str) -> str:
-    """Follow Google Shopping redirect to get the actual retailer URL."""
-    if 'google.com' not in google_url:
-        return google_url
-    try:
-        response = requests.get(
-            google_url,
-            allow_redirects=True,
-            timeout=5,
-            headers={
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-                              'AppleWebKit/537.36 (KHTML, like Gecko) '
-                              'Chrome/120.0.0.0 Safari/537.36'
-            }
-        )
-        final_url = response.url
-        if 'google.com' in final_url:
-            return google_url
-        return final_url
-    except RequestException:
-        return google_url
-
-
-def is_relevant(title: str, product_keywords: set, brand: str, source: str = '') -> bool:
-    if not product_keywords:
-        return True
-    title_lower  = title.lower()
-    source_lower = source.lower()
-    brand_lower  = brand.lower()
-
-    # Check if brand appears in title or source
-    brand_found = brand_lower in title_lower or brand_lower in source_lower
-
-    # Count keyword matches
-    matches   = sum(1 for kw in product_keywords if kw in title_lower)
-    threshold = max(2, len(product_keywords) * 2 // 3)
-
-    if brand_found and matches >= 1:
-        return True
-    if not brand_found and matches >= threshold:
-        return True
-
-    return False
-
-
-def extract_price(price_str: str) -> float | None:
-    """Extract numeric price from strings like '₹299', 'Rs. 499', '1,299.00'"""
-    if not price_str:
-        return None
-    cleaned = re.sub(r'[^\d.]', '', price_str.replace(',', ''))
-    try:
-        return float(cleaned)
-    except ValueError:
-        return None
-
-
-def fetch_prices_for_product(product) -> list[dict]:
-    """
-    Search Google Shopping via Serper API for real-time prices.
-    Returns list of {retailer, price, url, title, in_stock}
-    """
+def fetch_prices_for_product(product, market='in'):
+    if market not in MARKETS:
+        raise PriceLookupError('Unsupported market.')
     api_key = settings.SERPER_API_KEY
     if not api_key:
-        return []
-
-    query = f"{product.brand} {product.name}"
-
+        raise PriceLookupError('Live lookup is not configured. Set SERPER_API_KEY.')
     try:
         response = requests.post(
             SERPER_URL,
-            headers={
-                'X-API-KEY':    api_key,
-                'Content-Type': 'application/json',
-            },
-            json={
-                'q':   query,
-                'gl':  'in',
-                'hl':  'en',
-                'num': 10,
-            },
-            timeout=10
+            headers={'X-API-KEY': api_key, 'Content-Type': 'application/json'},
+            json={'q': f'{product.brand} {product.name}', 'gl': market, 'hl': 'en', 'num': 10},
+            timeout=12,
         )
         response.raise_for_status()
         data = response.json()
-    except Exception as e:
-        print(f"Serper API error for {product.name}: {e}")
-        return []
+        if not isinstance(data, dict) or not isinstance(data.get('shopping', []), list):
+            raise ValueError('Unexpected shopping response')
+    except (requests.RequestException, ValueError):
+        logger.warning('Shopping lookup failed for product %s, market %s', product.pk, market)
+        raise PriceLookupError('Price service unavailable. Please retry later.')
+    return parse_offers(data.get('shopping', []), product.brand, product.name, market)
 
-    results = []
-    shopping_results = data.get('shopping', [])
-
-    product_keywords = set(product.name.lower().split())
-    stopwords = {'and', 'the', 'for', 'with', 'of', 'in', 'a', 'an', '&'}
-    product_keywords -= stopwords
-
-    for item in shopping_results:
-        title     = item.get('title', '')
-        link      = item.get('link', '')
-        price_str = item.get('price', '')
-        source    = item.get('source', '')
-
-        if not is_relevant(title, product_keywords, product.brand, source):
-            continue
-
-        price = extract_price(price_str)
-        if not price:
-            continue
-
-        retailer = identify_retailer(source, link)
-
-        results.append({
-            'retailer': retailer,
-            'price':    price,
-            'url':      link,   # keep Google URL — resolved lazily on click
-            'title':    title,
-            'in_stock': True,
-        })
-
-    return results
-
-
-def save_prices_to_history(product, price_results: list[dict]):
-    """Save fetched prices to PriceHistory model."""
+@transaction.atomic
+def save_prices_to_history(product, price_results, market='in'):
     from .models import PriceHistory
+    batch_id = uuid.uuid4()
+    return PriceHistory.objects.bulk_create([
+        PriceHistory(product=product, retailer=offer['retailer'], price=offer['price'],
+                     url=offer['url'], title=offer['title'], in_stock=offer['in_stock'],
+                     market=market, currency=MARKETS[market]['currency'], batch_id=batch_id)
+        for offer in price_results
+    ])
 
-    saved = []
-    for result in price_results:
-        if not result['price']:
-            continue
-        ph = PriceHistory.objects.create(
-            product  = product,
-            retailer = result['retailer'],
-            price    = Decimal(str(result['price'])),
-            url      = result['url'],
-            in_stock = result['in_stock'],
-        )
-        saved.append(ph)
-    return saved
+def get_price_snapshot(product, market='in'):
+    """Most recent batch only, never a minimum over unrelated historical rows."""
+    qs = product.price_history.filter(market=market, batch_id__isnull=False)
+    latest = qs.order_by('-fetched_at', '-pk').first()
+    if not latest:
+        return {'offers': [], 'checked_at': None, 'stale': True}
+    offers = list(qs.filter(batch_id=latest.batch_id).order_by('price', 'retailer'))
+    offers = [offer for offer in offers
+              if safe_offer_url(offer.url) and offer.currency == MARKETS[market]['currency']
+              and offer.in_stock is not False]
+    return {'offers': offers, 'checked_at': latest.fetched_at,
+            'stale': latest.fetched_at < timezone.now() - PRICE_TTL}
 
+def refresh_product_prices(product, market='in'):
+    snapshot = get_price_snapshot(product, market)
+    if snapshot['checked_at'] and snapshot['checked_at'] >= timezone.now() - timedelta(seconds=REFRESH_COOLDOWN):
+        return snapshot, 'cached'
+    # Prevent repeated API-credit use even when no matching result is found.
+    key = f'price-refresh:{product.pk}:{market}'
+    if not cache.add(key, 1, timeout=REFRESH_COOLDOWN):
+        return snapshot, 'cooldown'
+    try:
+        results = fetch_prices_for_product(product, market)
+    except PriceLookupError:
+        cache.delete(key)
+        raise
+    if not results:
+        return snapshot, 'no_matches'
+    save_prices_to_history(product, results, market)
+    return get_price_snapshot(product, market), 'updated'
 
-def get_best_price(product) -> dict | None:
-    """
-    Get the cheapest current price for a product.
-    Checks price history first, fetches fresh if older than 24 hours.
-    """
-    from .models import PriceHistory
-    from datetime import timedelta
-
-    cutoff = timezone.now() - timedelta(hours=24)
-    recent = product.price_history.filter(fetched_at__gte=cutoff).order_by('price').first()
-
-    if recent:
-        return {
-            'price':    float(recent.price),
-            'retailer': recent.retailer,
-            'url':      recent.url,
-            'fresh':    True,
-        }
-
-    results = fetch_prices_for_product(product)
-    if results:
-        save_prices_to_history(product, results)
-        cheapest = min(results, key=lambda x: x['price'])
-        return {
-            'price':    cheapest['price'],
-            'retailer': cheapest['retailer'],
-            'url':      cheapest['url'],
-            'fresh':    False,
-        }
-
-    return None
-
-
-def refresh_all_prices(limit: int = 100):
-    """
-    Refresh prices for products with stale or missing price data.
-    Called by daily scheduled task.
-    """
+def refresh_all_prices(limit=100, market='in'):
     from .models import Product
-    from datetime import timedelta
-
-    cutoff = timezone.now() - timedelta(hours=24)
-
-    stale_products = Product.objects.exclude(
-        price_history__fetched_at__gte=cutoff
-    ).order_by('?')[:limit]
-
+    if market not in MARKETS:
+        raise PriceLookupError('Unsupported market.')
+    cutoff = timezone.now() - PRICE_TTL
+    stale = Product.objects.exclude(
+        pk__in=Product.objects.filter(price_history__market=market,
+                                     price_history__batch_id__isnull=False,
+                                     price_history__fetched_at__gte=cutoff)
+    ).order_by('pk')[:limit]
     updated = 0
-    for product in stale_products:
-        results = fetch_prices_for_product(product)
-        if results:
-            save_prices_to_history(product, results)
-            updated += 1
-            print(f"Updated prices for: {product.name}")
-
+    for product in stale:
+        _, status = refresh_product_prices(product, market)
+        updated += status == 'updated'
     return updated

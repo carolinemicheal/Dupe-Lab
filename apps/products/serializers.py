@@ -10,7 +10,7 @@ class ProductSerializer(serializers.ModelSerializer):
         model = Product
         fields = [
             'id', 'brand', 'name', 'slug', 'category',
-            'price', 'rank', 'skin_types', 'ingredient_count',
+            'price', 'currency', 'rank', 'skin_types', 'ingredient_count',
         ]
 
     def get_skin_types(self, obj):

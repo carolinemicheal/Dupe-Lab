@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load price_tags %}
 {% block title %}Dupes for {{ product.name }} — Dupe Lab{% endblock %}
 
 {% block content %}
@@ -21,7 +22,7 @@
         </h1>
         <p style="color:var(--ink-lt);font-size:0.88rem;">
           by {{ product.brand }}
-          {% if product.price %} · <strong style="color:var(--sage-dk);">${{ product.price }}</strong>{% endif %}
+          {% if product.price %} · <strong style="color:var(--sage-dk);">{{ product.price|money:product.currency }}</strong>{% endif %}
         </p>
       </div>
 
@@ -47,7 +48,7 @@
       <div style="background:linear-gradient(135deg,var(--sage-dk),var(--sage));color:white;padding:4px 12px;border-radius:999px;font-size:0.72rem;letter-spacing:0.1em;text-transform:uppercase;font-weight:600;">
         ✓ Budget Dupes Found
       </div>
-      <span style="font-size:0.82rem;color:var(--ink-lt);">Similar formula · Lower price</span>
+      <span style="font-size:0.82rem;color:var(--ink-lt);">Similar formula · Lower catalog reference price</span>
     </div>
 
     <div class="grid grid-cols-1 md:grid-cols-{% if dupes|length == 1 %}1{% elif dupes|length == 2 %}2{% else %}3{% endif %} gap-4">
@@ -61,11 +62,11 @@
           <div class="flex items-end justify-between">
             <div>
               <div style="font-family:'Cormorant Garamond',serif;font-size:1.4rem;color:var(--sage-dk);">
-                {% if r.product.price %}${{ r.product.price }}{% else %}—{% endif %}
+                {% if r.product.price %}{{ r.product.price|money:r.product.currency }}{% else %}—{% endif %}
               </div>
-              {% if r.product.price and product.price %}
+              {% if r.product.price and product.price and r.product.currency == product.currency and product.currency != "UNK" %}
               <div style="font-size:0.7rem;color:#16a34a;font-weight:500;">
-                Save ${% widthratio r.product.price product.price 1 %} · {{ r.product.price|floatformat:0 }}% of original
+                Save {{ product.price|subtract:r.product.price|money:product.currency }} (catalog)
               </div>
               {% endif %}
             </div>
@@ -76,9 +77,9 @@
           </div>
 
           <div class="mt-2">
-            <div style="font-size:0.68rem;color:var(--ink-lt);margin-bottom:3px;">Ingredient match: {{ r.similarity_score|floatformat:0|add:"" }}%</div>
+            <div style="font-size:0.68rem;color:var(--ink-lt);margin-bottom:3px;">Ingredient match: {{ r.similarity_score|percent }}%</div>
             <div class="sim-bar">
-              <div class="sim-bar-fill" style="width:{{ r.similarity_score|floatformat:0 }}%;"></div>
+              <div class="sim-bar-fill" style="width:{{ r.similarity_score|percent }}%;"></div>
             </div>
           </div>
 
@@ -119,7 +120,7 @@
           <tr style="background:#faf8f5;border-bottom:1px solid #e8e3da;">
             <th style="padding:10px 16px;text-align:left;font-size:0.72rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--ink-lt);font-weight:500;">Product</th>
             <th style="padding:10px 16px;text-align:center;font-size:0.72rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--ink-lt);font-weight:500;">Ingredient Match</th>
-            <th style="padding:10px 16px;text-align:center;font-size:0.72rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--ink-lt);font-weight:500;">Price</th>
+            <th style="padding:10px 16px;text-align:center;font-size:0.72rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--ink-lt);font-weight:500;">Catalog price</th>
             <th style="padding:10px 16px;text-align:center;font-size:0.72rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--ink-lt);font-weight:500;">Dupe Score</th>
             <th style="padding:10px 16px;text-align:right;font-size:0.72rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--ink-lt);font-weight:500;"></th>
           </tr>
@@ -147,19 +148,19 @@
             <td style="padding:12px 16px;text-align:center;">
               <div style="display:flex;flex-direction:column;align-items:center;gap:4px;">
                 <span style="font-weight:600;font-size:0.9rem;color:{% if r.similarity_score >= 0.8 %}var(--sage-dk){% elif r.similarity_score >= 0.6 %}var(--gold){% else %}var(--ink-lt){% endif %};">
-                  {{ r.similarity_score|floatformat:0 }}%
+                  {{ r.similarity_score|percent }}%
                 </span>
                 <div class="sim-bar" style="width:80px;">
-                  <div class="sim-bar-fill" style="width:{{ r.similarity_score|floatformat:0 }}%;"></div>
+                  <div class="sim-bar-fill" style="width:{{ r.similarity_score|percent }}%;"></div>
                 </div>
               </div>
             </td>
 
             <td style="padding:12px 16px;text-align:center;">
               <div style="font-family:'Cormorant Garamond',serif;font-size:1.1rem;color:var(--sage-dk);">
-                {% if r.product.price %}${{ r.product.price }}{% else %}—{% endif %}
+                {% if r.product.price %}{{ r.product.price|money:r.product.currency }}{% else %}—{% endif %}
               </div>
-              {% if r.product.price and product.price %}
+              {% if r.product.price and product.price and r.product.currency == product.currency and product.currency != "UNK" %}
                 {% if r.product.price < product.price %}
                 <div style="font-size:0.68rem;color:#16a34a;">▼ cheaper</div>
                 {% elif r.product.price > product.price %}
