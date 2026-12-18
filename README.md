@@ -350,3 +350,17 @@ retailer URLs on the server.
 Tests use synthetic shopping responses and a temporary SQLite database. An API key
 is needed for an end-to-end real-provider test; no live retailer prices are asserted
 in the tests.
+
+### Country-based browse (2.0.1)
+
+The Browse Products country selector does not filter out products whose catalog
+reference price is in a different currency. Cards show the lowest recently saved
+retailer listing in the selected market, or "Local price not checked". The
+separate catalog reference remains visible. Price ranges use only recent
+market listings, while price sorting leaves unchecked products last. Searching
+the catalog never consumes Serper credits: open a product and select Check prices.
+
+Price refresh logs only counts of matched or rejected listings, including currency,
+title and unsupported-link failures. This helps diagnose empty provider responses
+without logging API keys or raw URLs. Google Shopping listing links and additional
+known Indian retailers are supported. No arbitrary redirects are resolved.

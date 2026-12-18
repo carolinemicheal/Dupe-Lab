@@ -2,13 +2,14 @@ import json
 from django.shortcuts import render, get_object_or_404
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
-from django.db.models import Q
+from django.db.models import Q, F, OuterRef, Subquery
+from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from apps.ingredients.safety import check_ingredient_safety
-from .models import Product, SimilarityCache
+from .models import Product, SimilarityCache, PriceHistory
 from .serializers import ProductSerializer, ProductDetailSerializer
-from .price_fetcher import get_price_snapshot, refresh_product_prices, PriceLookupError
+from .price_fetcher import get_price_snapshot, refresh_product_prices, PriceLookupError, PRICE_TTL
 from .price_matching import MARKETS, safe_offer_url
 
 
@@ -43,13 +44,26 @@ def product_list(request):
     made_in_india = request.GET.get('made_in_india', '')
     is_ayurvedic = request.GET.get('is_ayurvedic', '')
     sort         = request.GET.get('sort', '')
-    catalog_currency = request.GET.get('currency', '').upper()
-    if catalog_currency not in {'INR', 'USD', 'CAD'}:
-        catalog_currency = ''
-    if (min_price or max_price or sort in {'price_asc','price_desc'}) and not catalog_currency:
-        catalog_currency = 'USD'
+    # A shopping market controls retailer prices, not the catalog's reference currency.
+    # Keep old currency-filter URLs working while changing their meaning to market.
+    legacy_market = {'INR': 'in', 'USD': 'us', 'CAD': 'ca'}
+    market = request.GET.get('market') or legacy_market.get(request.GET.get('currency','').upper(), 'in')
+    if market not in MARKETS:
+        market = 'in'
+    currency = MARKETS[market]['currency']
+    latest = PriceHistory.objects.filter(
+        product_id=OuterRef('pk'), market=market, currency=currency,
+        batch_id__isnull=False, fetched_at__gte=timezone.now()-PRICE_TTL,
+    ).order_by('-fetched_at', '-pk')
+    quotes = PriceHistory.objects.filter(
+        product_id=OuterRef('pk'), batch_id=OuterRef('offer_batch'), market=market,
+        currency=currency,
+    ).exclude(in_stock=False).order_by('price', 'pk')
 
-    products = Product.objects.all()
+    products = Product.objects.annotate(
+        offer_batch=Subquery(latest.values('batch_id')[:1]),
+        market_checked_at=Subquery(latest.values('fetched_at')[:1]),
+    ).annotate(market_price=Subquery(quotes.values('price')[:1]))
 
     if query:
         products = products.filter(
@@ -61,10 +75,8 @@ def product_list(request):
         products = products.filter(category=category)
     if skin_type in {'dry','oily','normal','combination','sensitive'}:
         products = products.filter(**{f'skin_{skin_type}': True})
-    if catalog_currency:
-        products = products.filter(currency=catalog_currency)
     from decimal import Decimal, InvalidOperation
-    for lookup, raw in [('price__gte', min_price), ('price__lte', max_price)]:
+    for lookup, raw in [('market_price__gte', min_price), ('market_price__lte', max_price)]:
         if raw:
             try:
                 value = Decimal(raw)
@@ -78,9 +90,9 @@ def product_list(request):
         products = products.filter(is_ayurvedic=True)
 
     if sort == 'price_asc':
-        products = products.filter(price__isnull=False).order_by('price')
+        products = products.order_by(F('market_price').asc(nulls_last=True), 'brand', 'name')
     elif sort == 'price_desc':
-        products = products.filter(price__isnull=False).order_by('-price')
+        products = products.order_by(F('market_price').desc(nulls_last=True), 'brand', 'name')
     elif sort == 'rank':
         products = products.order_by('-rank')
 
@@ -94,7 +106,9 @@ def product_list(request):
         'category': category,
         'skin_type': skin_type,
         'min_price': min_price,
-        'catalog_currency': catalog_currency,
+        'market': market,
+        'markets': MARKETS,
+        'market_info': MARKETS[market],
         'max_price': max_price,
         'made_in_india': made_in_india,
         'is_ayurvedic': is_ayurvedic,
@@ -242,6 +256,23 @@ def refresh_price(request, product_id):
         snapshot, status = refresh_product_prices(product, market)
     except PriceLookupError as exc:
         return JsonResponse({'success': False, 'message': str(exc)}, status=503)
+    from django.core.cache import cache
+    diagnostics = cache.get(f'price-diagnostics:{product.pk}:{market}', {})
+    no_match_message = 'No reliable matching listings found. Existing results have not been replaced.'
+    if diagnostics:
+        if diagnostics.get('returned', 0):
+            rejected = ', '.join(
+                f"{diagnostics[key]} {label}" for key, label in [
+                    ('title_mismatch', 'product mismatch'), ('currency_or_price', 'wrong or missing price'),
+                    ('unsupported_link', 'unsupported link'), ('out_of_stock', 'out of stock'),
+                    ('malformed', 'malformed listing'),
+                ] if diagnostics.get(key, 0)
+            )
+            no_match_message += f" Search returned {diagnostics['returned']} listings."
+            if rejected:
+                no_match_message += f" Rejected: {rejected}."
+        else:
+            no_match_message += ' The provider returned no shopping listings.'
     return JsonResponse({
         'success': status in {'updated', 'cached'},
         'status': status,
@@ -254,7 +285,7 @@ def refresh_price(request, product_id):
             'updated': 'Listings updated.',
             'cached': 'Showing recently checked listings.',
             'cooldown': 'Recently checked. Please wait before checking again.',
-            'no_matches': 'No reliable matching listings found. Existing results have not been replaced.',
+            'no_matches': no_match_message,
         }[status],
     })
 
